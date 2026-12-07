@@ -1,0 +1,10 @@
+coreader-name = Co-Reader
+coreader-sidebar-title = Co-Reader AI
+coreader-sidebar-header =
+    .label = Co-Reader AI
+coreader-sidebar-sidenav =
+    .tooltiptext = Co-Reader AI
+coreader-quote-action = Ask Co-Reader
+coreader-snip-action = Snip to Co-Reader
+coreader-pin-action = Place Pin
+coreader-prefs-title = Co-Reader AI Settings

@@ -1,0 +1,67 @@
+<vbox
+  xmlns="http://www.mozilla.org/keymaster/gatekeeper/there.is.only.xul"
+  xmlns:html="http://www.w3.org/1999/xhtml"
+  id="coreader-prefs-root"
+  onload="Zotero.__addonInstance__.hooks.onPrefsEvent('load', { window })"
+>
+  <html:style>
+    .cr-pref-wrap {
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      padding: 8px 4px;
+      max-width: 680px;
+      font-size: 13px;
+    }
+    .cr-pref-card {
+      border: 1px solid rgba(128, 128, 128, 0.25);
+      border-radius: 8px;
+      padding: 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .cr-pref-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .cr-pref-label {
+      min-width: 120px;
+      font-weight: 600;
+    }
+    .cr-pref-input, .cr-pref-select, .cr-pref-textarea {
+      flex: 1;
+      min-width: 220px;
+      padding: 5px 8px;
+      border-radius: 6px;
+      border: 1px solid rgba(128, 128, 128, 0.35);
+      background: transparent;
+      color: inherit;
+    }
+    .cr-pref-textarea {
+      min-height: 90px;
+      font-family: inherit;
+    }
+    .cr-pref-btn {
+      padding: 5px 10px;
+      border-radius: 6px;
+      border: 1px solid rgba(128, 128, 128, 0.35);
+      background: transparent;
+      color: inherit;
+      cursor: pointer;
+    }
+    .cr-pref-btn-primary {
+      background: #2563eb;
+      border-color: #2563eb;
+      color: #fff;
+    }
+    .cr-pref-status {
+      font-size: 12px;
+      color: #2563eb;
+    }
+  </html:style>
+
+  <html:div id="coreader-prefs-container" class="cr-pref-wrap"></html:div>
+</vbox>

@@ -1,0 +1,250 @@
+import type {
+  ApiProfile,
+  OpenAIChatMessage,
+  OpenAIToolDefinition,
+  RequestUsage,
+} from "../../types";
+import { createTextDecoder, getFetch } from "../../utils/runtime";
+
+export interface StreamCompletionResult {
+  content: string;
+  toolCalls: Array<{
+    id: string;
+    name: string;
+    argumentsJson: string;
+  }>;
+  finishReason: string | null;
+  usage?: RequestUsage;
+}
+
+export interface StreamCompletionOptions {
+  profile: ApiProfile;
+  model: string;
+  messages: OpenAIChatMessage[];
+  tools?: OpenAIToolDefinition[];
+  temperature?: number;
+  signal?: AbortSignal;
+  onTextDelta?: (delta: string) => void;
+}
+
+export function normalizeBaseUrl(baseUrl: string): string {
+  const trimmed = baseUrl.trim().replace(/\/+$/, "");
+  if (trimmed.endsWith("/chat/completions")) {
+    return trimmed;
+  }
+  if (trimmed.endsWith("/v1")) {
+    return `${trimmed}/chat/completions`;
+  }
+  return `${trimmed}/v1/chat/completions`;
+}
+
+export function extractUsage(rawUsage: any): RequestUsage | undefined {
+  if (!rawUsage || typeof rawUsage !== "object") return undefined;
+  const promptTokens = Number(rawUsage.prompt_tokens ?? rawUsage.input_tokens ?? 0);
+  const completionTokens = Number(
+    rawUsage.completion_tokens ?? rawUsage.output_tokens ?? 0,
+  );
+  const totalTokens = Number(
+    rawUsage.total_tokens ?? promptTokens + completionTokens,
+  );
+  const cachedTokensRaw =
+    rawUsage.prompt_tokens_details?.cached_tokens ??
+    rawUsage.prompt_cache_hit_tokens ??
+    rawUsage.cached_tokens;
+  const cachedTokens =
+    cachedTokensRaw !== undefined ? Number(cachedTokensRaw) : undefined;
+
+  if (promptTokens === 0 && completionTokens === 0 && totalTokens === 0) {
+    return undefined;
+  }
+  return {
+    promptTokens,
+    completionTokens,
+    totalTokens,
+    cachedTokens,
+  };
+}
+
+/**
+ * Streams a chat completion from any OpenAI-compatible endpoint,
+ * parsing SSE chunks for text deltas, tool calls, and token/cache usage.
+ */
+export async function streamChatCompletion(
+  options: StreamCompletionOptions,
+): Promise<StreamCompletionResult> {
+  const { profile, model, messages, tools, temperature, signal, onTextDelta } =
+    options;
+
+  const url = normalizeBaseUrl(profile.baseUrl);
+  const body: Record<string, unknown> = {
+    model,
+    messages,
+    stream: true,
+    stream_options: { include_usage: true },
+  };
+  if (temperature !== undefined) {
+    body.temperature = temperature;
+  }
+  if (tools && tools.length > 0) {
+    body.tools = tools;
+    body.tool_choice = "auto";
+  }
+
+  const headers: Record<string, string> = {
+    "Content-Type": "application/json",
+  };
+  if (profile.apiKey.trim()) {
+    headers["Authorization"] = `Bearer ${profile.apiKey.trim()}`;
+  }
+
+  const fetchFn = getFetch();
+  const response = await fetchFn(url, {
+    method: "POST",
+    headers,
+    body: JSON.stringify(body),
+    signal,
+  });
+
+  if (!response.ok) {
+    const errText = await response.text().catch(() => "");
+    throw new Error(
+      `API 请求失败 (${response.status}): ${errText.slice(0, 400) || response.statusText}`,
+    );
+  }
+
+  // Fallback if provider ignores stream:true and returns plain JSON
+  const contentType = response.headers.get("content-type") || "";
+  if (contentType.includes("application/json")) {
+    const data: any = await response.json();
+    const choice = data?.choices?.[0];
+    const text = choice?.message?.content ?? "";
+    if (text && onTextDelta) {
+      onTextDelta(text);
+    }
+    const toolCalls = (choice?.message?.tool_calls ?? []).map((tc: any) => ({
+      id: tc.id || `call_${Math.random().toString(36).slice(2, 8)}`,
+      name: tc.function?.name || "",
+      argumentsJson: tc.function?.arguments || "{}",
+    }));
+    return {
+      content: text,
+      toolCalls,
+      finishReason: choice?.finish_reason ?? null,
+      usage: extractUsage(data?.usage),
+    };
+  }
+
+  if (!response.body) {
+    throw new Error("响应体为空，无法读取流式输出");
+  }
+
+  const reader = response.body.getReader() as ReadableStreamDefaultReader<Uint8Array>;
+  const decoder = createTextDecoder();
+
+  let buffer = "";
+  let content = "";
+  let finishReason: string | null = null;
+  let usage: RequestUsage | undefined;
+
+  const toolCallsMap = new Map<
+    number,
+    { id: string; name: string; argumentsJson: string }
+  >();
+
+  const processLine = (line: string) => {
+    const trimmed = line.trim();
+    if (!trimmed || !trimmed.startsWith("data:")) return;
+    const payload = trimmed.slice(5).trim();
+    if (payload === "[DONE]") return;
+
+    let parsed: any;
+    try {
+      parsed = JSON.parse(payload);
+    } catch {
+      return;
+    }
+
+    if (parsed.usage) {
+      usage = extractUsage(parsed.usage) ?? usage;
+    }
+
+    const choice = parsed.choices?.[0];
+    if (!choice) return;
+    if (choice.finish_reason) {
+      finishReason = choice.finish_reason;
+    }
+
+    const delta = choice.delta;
+    if (!delta) return;
+
+    if (typeof delta.content === "string" && delta.content.length > 0) {
+      content += delta.content;
+      onTextDelta?.(delta.content);
+    }
+
+    if (Array.isArray(delta.tool_calls)) {
+      for (const tcDelta of delta.tool_calls) {
+        const index = Number(tcDelta.index ?? 0);
+        const existing = toolCallsMap.get(index) ?? {
+          id: tcDelta.id || `call_${index}_${Date.now().toString(36)}`,
+          name: "",
+          argumentsJson: "",
+        };
+        if (tcDelta.id) existing.id = tcDelta.id;
+        if (tcDelta.function?.name) existing.name += tcDelta.function.name;
+        if (tcDelta.function?.arguments) {
+          existing.argumentsJson += tcDelta.function.arguments;
+        }
+        toolCallsMap.set(index, existing);
+      }
+    }
+  };
+
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+    const lines = buffer.split(/\r?\n/);
+    buffer = lines.pop() ?? "";
+    for (const line of lines) {
+      processLine(line);
+    }
+  }
+  if (buffer.trim()) {
+    processLine(buffer);
+  }
+
+  const toolCalls = Array.from(toolCallsMap.entries())
+    .sort((a, b) => a[0] - b[0])
+    .map(([, tc]) => tc);
+
+  return {
+    content,
+    toolCalls,
+    finishReason,
+    usage,
+  };
+}
+
+export async function testProfileConnection(
+  profile: ApiProfile,
+  model: string,
+): Promise<{ ok: boolean; message: string }> {
+  try {
+    const result = await streamChatCompletion({
+      profile,
+      model,
+      messages: [{ role: "user", content: "Reply with OK." }],
+      temperature: 0,
+    });
+    return {
+      ok: true,
+      message: `连接成功，模型返回: ${result.content.trim().slice(0, 60) || "(empty)"}`,
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      message: err instanceof Error ? err.message : String(err),
+    };
+  }
+}

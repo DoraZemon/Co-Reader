@@ -1,0 +1,10 @@
+coreader-name = Co-Reader
+coreader-sidebar-title = Co-Reader 伴读
+coreader-sidebar-header =
+    .label = Co-Reader 伴读
+coreader-sidebar-sidenav =
+    .tooltiptext = Co-Reader 伴读
+coreader-quote-action = 引用到 Co-Reader
+coreader-snip-action = 截图到 Co-Reader
+coreader-pin-action = 放置大头针
+coreader-prefs-title = Co-Reader 伴读设置

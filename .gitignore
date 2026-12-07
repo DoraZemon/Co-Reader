@@ -1,0 +1,7 @@
+node_modules/
+.scaffold/
+build/
+dist/
+*.xpi
+*.tsbuildinfo
+.DS_Store

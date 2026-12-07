@@ -1,0 +1,354 @@
+.cr-root {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 460px;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Noto Sans SC", sans-serif;
+  font-size: 13px;
+  color: var(--fill-primary, #1f2937);
+  box-sizing: border-box;
+}
+
+.cr-root * {
+  box-sizing: border-box;
+}
+
+.cr-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px;
+  border-bottom: 1px solid rgba(128, 128, 128, 0.22);
+}
+
+.cr-session-select {
+  flex: 1;
+  min-width: 110px;
+  padding: 3px 6px;
+  border-radius: 6px;
+  border: 1px solid rgba(128, 128, 128, 0.35);
+  background: transparent;
+  color: inherit;
+  font-size: 12px;
+}
+
+.cr-btn {
+  padding: 3px 8px;
+  border-radius: 6px;
+  border: 1px solid rgba(128, 128, 128, 0.35);
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.cr-btn:hover {
+  background: rgba(37, 99, 235, 0.1);
+  border-color: rgba(37, 99, 235, 0.45);
+}
+
+.cr-btn-primary {
+  background: #2563eb;
+  color: #ffffff;
+  border-color: #2563eb;
+}
+
+.cr-btn-primary:hover {
+  background: #1d4ed8;
+  color: #ffffff;
+}
+
+.cr-btn-danger {
+  color: #dc2626;
+  border-color: rgba(220, 38, 38, 0.4);
+}
+
+.cr-toolbar-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 8px;
+  border-bottom: 1px solid rgba(128, 128, 128, 0.16);
+  font-size: 11.5px;
+}
+
+.cr-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  cursor: pointer;
+  user-select: none;
+}
+
+.cr-context-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 8px;
+  font-size: 11px;
+  color: rgba(107, 114, 128, 1);
+  border-bottom: 1px solid rgba(128, 128, 128, 0.14);
+}
+
+.cr-budget-select {
+  padding: 1px 4px;
+  border-radius: 4px;
+  border: 1px solid rgba(128, 128, 128, 0.3);
+  background: transparent;
+  color: inherit;
+  font-size: 11px;
+}
+
+.cr-messages {
+  flex: 1;
+  overflow-y: auto;
+  padding: 10px 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.cr-empty {
+  padding: 20px 12px;
+  text-align: center;
+  color: rgba(107, 114, 128, 0.95);
+  line-height: 1.6;
+}
+
+.cr-msg {
+  border-radius: 10px;
+  padding: 8px 10px;
+  border: 1px solid rgba(128, 128, 128, 0.18);
+  transition: box-shadow 0.2s ease, border-color 0.2s ease;
+}
+
+.cr-msg.is-user {
+  background: rgba(37, 99, 235, 0.08);
+  border-color: rgba(37, 99, 235, 0.25);
+}
+
+.cr-msg.is-assistant {
+  background: rgba(128, 128, 128, 0.05);
+}
+
+.cr-msg.is-focused {
+  border-color: #f59e0b;
+  box-shadow: 0 0 0 2px rgba(245, 158, 11, 0.35);
+}
+
+.cr-msg-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  margin-bottom: 5px;
+  font-size: 11px;
+  color: rgba(107, 114, 128, 1);
+}
+
+.cr-msg-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.cr-mini-btn {
+  padding: 1px 6px;
+  border-radius: 4px;
+  border: 1px solid rgba(128, 128, 128, 0.28);
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  font-size: 11px;
+}
+
+.cr-mini-btn:hover {
+  background: rgba(37, 99, 235, 0.12);
+  border-color: rgba(37, 99, 235, 0.45);
+}
+
+.cr-msg-body {
+  line-height: 1.55;
+  word-break: break-word;
+}
+
+.cr-msg-body p {
+  margin: 0 0 6px 0;
+}
+
+.cr-msg-body p:last-child {
+  margin-bottom: 0;
+}
+
+.cr-msg-body pre {
+  overflow-x: auto;
+  padding: 8px;
+  border-radius: 6px;
+  background: rgba(15, 23, 42, 0.08);
+  font-size: 12px;
+}
+
+.cr-msg-body code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px;
+}
+
+.cr-math-block {
+  overflow-x: auto;
+  padding: 6px 2px;
+  text-align: center;
+}
+
+.cr-page-cite {
+  display: inline-block;
+  padding: 0 5px;
+  margin: 0 2px;
+  border-radius: 4px;
+  border: 1px solid rgba(37, 99, 235, 0.4);
+  background: rgba(37, 99, 235, 0.1);
+  color: #2563eb;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.cr-quote-list,
+.cr-image-list,
+.cr-pin-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-bottom: 6px;
+}
+
+.cr-quote-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+  padding: 3px 7px;
+  border-radius: 6px;
+  background: rgba(37, 99, 235, 0.12);
+  border: 1px solid rgba(37, 99, 235, 0.25);
+  font-size: 11.5px;
+}
+
+.cr-quote-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 180px;
+}
+
+.cr-thumb {
+  position: relative;
+  display: inline-block;
+  border-radius: 6px;
+  overflow: hidden;
+  border: 1px solid rgba(128, 128, 128, 0.3);
+}
+
+.cr-thumb img {
+  display: block;
+  max-height: 68px;
+  max-width: 110px;
+  object-fit: cover;
+}
+
+.cr-thumb-rm {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  border: none;
+  background: rgba(15, 23, 42, 0.72);
+  color: #fff;
+  font-size: 10px;
+  cursor: pointer;
+  line-height: 16px;
+  padding: 0;
+}
+
+.cr-tool-details {
+  margin-bottom: 6px;
+  border: 1px dashed rgba(128, 128, 128, 0.35);
+  border-radius: 6px;
+  padding: 4px 7px;
+  font-size: 11.5px;
+}
+
+.cr-tool-details summary {
+  cursor: pointer;
+  color: rgba(107, 114, 128, 1);
+}
+
+.cr-tool-item {
+  margin-top: 4px;
+  padding-top: 4px;
+  border-top: 1px solid rgba(128, 128, 128, 0.14);
+}
+
+.cr-status {
+  padding: 4px 8px;
+  font-size: 11.5px;
+  color: #2563eb;
+  min-height: 20px;
+}
+
+.cr-composer {
+  border-top: 1px solid rgba(128, 128, 128, 0.22);
+  padding: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.cr-textarea {
+  width: 100%;
+  min-height: 64px;
+  max-height: 160px;
+  resize: vertical;
+  padding: 6px 8px;
+  border-radius: 8px;
+  border: 1px solid rgba(128, 128, 128, 0.35);
+  background: transparent;
+  color: inherit;
+  font-family: inherit;
+  font-size: 13px;
+}
+
+.cr-composer-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.cr-pin-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(245, 158, 11, 0.16);
+  border: 1px solid rgba(245, 158, 11, 0.45);
+  color: #b45309;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.katex-mathml {
+  position: absolute;
+  clip: rect(1px, 1px, 1px, 1px);
+  padding: 0;
+  border: 0;
+  height: 1px;
+  width: 1px;
+  overflow: hidden;
+}
