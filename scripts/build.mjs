@@ -23,7 +23,7 @@ const replacements = {
   __homepage__: pkg.homepage,
   __buildVersion__: pkg.version,
   __buildTime__: new Date().toISOString(),
-  __updateURL__: `https://github.com/co-reader/co-reader/releases/download/release/update.json`,
+  __updateURL__: `https://github.com/DoraZemon/Co-Reader/releases/latest/download/update.json`,
 };
 
 const TEXT_EXTENSIONS = new Set([
