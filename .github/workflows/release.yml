@@ -39,6 +39,7 @@ jobs:
           echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
           cd build
           sha256sum co-reader.xpi > SHA256SUMS.txt
+          SHA512=$(sha512sum co-reader.xpi | awk '{print $1}')
           cat > update.json <<EOF
           {
             "addons": {
@@ -47,6 +48,7 @@ jobs:
                   {
                     "version": "${VERSION}",
                     "update_link": "https://github.com/${{ github.repository }}/releases/download/v${VERSION}/co-reader.xpi",
+                    "update_hash": "sha512:${SHA512}",
                     "applications": {
                       "zotero": {
                         "strict_min_version": "8.0",
@@ -59,6 +61,7 @@ jobs:
             }
           }
           EOF
+          node -e "JSON.parse(require('fs').readFileSync('update.json', 'utf8'))"
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
