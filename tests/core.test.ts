@@ -12,6 +12,8 @@ import {
 } from "../src/services/llm/agentLoop";
 import { createEmptySession } from "../src/services/storage";
 import { renderMarkdownWithMath } from "../src/utils/markdown";
+import { normalizeBaseUrl, normalizeModelsUrl } from "../src/services/llm/openaiClient";
+import { PROVIDER_PRESETS, inferPresetFromBaseUrl } from "../src/utils/presets";
 import type { ApiProfile, PdfToolRuntime } from "../src/types";
 
 describe("pdfExtractor", () => {
@@ -173,5 +175,33 @@ describe("renderMarkdownWithMath", () => {
     const html = renderMarkdownWithMath("公式 $a^2 + b^2 = c^2$ 见 [P.5]。");
     expect(html).toContain("katex");
     expect(html).toContain('data-page="5"');
+  });
+});
+
+describe("provider presets & OpenAI URL normalization", () => {
+  it("normalizes chat completions and models endpoints across versioned providers", () => {
+    expect(normalizeBaseUrl("https://api.openai.com/v1")).toBe(
+      "https://api.openai.com/v1/chat/completions",
+    );
+    expect(normalizeBaseUrl("https://open.bigmodel.cn/api/paas/v4")).toBe(
+      "https://open.bigmodel.cn/api/paas/v4/chat/completions",
+    );
+    expect(
+      normalizeBaseUrl("https://generativelanguage.googleapis.com/v1beta/openai"),
+    ).toBe(
+      "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
+    );
+    expect(normalizeModelsUrl("https://api.deepseek.com/v1")).toBe(
+      "https://api.deepseek.com/v1/models",
+    );
+    expect(
+      normalizeModelsUrl("https://ark.cn-beijing.volces.com/api/v3/chat/completions"),
+    ).toBe("https://ark.cn-beijing.volces.com/api/v3/models");
+  });
+
+  it("infers presets from base URLs and ships valid defaults", () => {
+    expect(PROVIDER_PRESETS.length).toBeGreaterThanOrEqual(8);
+    expect(inferPresetFromBaseUrl("https://api.deepseek.com/v1")?.id).toBe("deepseek");
+    expect(inferPresetFromBaseUrl("http://127.0.0.1:11434/v1")?.id).toBe("ollama");
   });
 });

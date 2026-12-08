@@ -29,13 +29,29 @@ export interface StreamCompletionOptions {
 
 export function normalizeBaseUrl(baseUrl: string): string {
   const trimmed = baseUrl.trim().replace(/\/+$/, "");
+  if (!trimmed) return "";
   if (trimmed.endsWith("/chat/completions")) {
     return trimmed;
   }
-  if (trimmed.endsWith("/v1")) {
+  if (/\/(v\d+|openai|v1beta|beta)$/i.test(trimmed)) {
     return `${trimmed}/chat/completions`;
   }
   return `${trimmed}/v1/chat/completions`;
+}
+
+export function normalizeModelsUrl(baseUrl: string): string {
+  const trimmed = baseUrl.trim().replace(/\/+$/, "");
+  if (!trimmed) return "";
+  if (trimmed.endsWith("/chat/completions")) {
+    return `${trimmed.slice(0, -"/chat/completions".length)}/models`;
+  }
+  if (trimmed.endsWith("/models")) {
+    return trimmed;
+  }
+  if (/\/(v\d+|openai|v1beta|beta)$/i.test(trimmed)) {
+    return `${trimmed}/models`;
+  }
+  return `${trimmed}/v1/models`;
 }
 
 export function extractUsage(rawUsage: any): RequestUsage | undefined {
@@ -226,25 +242,109 @@ export async function streamChatCompletion(
   };
 }
 
+export async function fetchProfileModels(
+  profile: Pick<ApiProfile, "baseUrl" | "apiKey">,
+): Promise<{ ok: boolean; models: string[]; message: string; details?: string }> {
+  const url = normalizeModelsUrl(profile.baseUrl);
+  if (!url) {
+    return { ok: false, models: [], message: "请先填写有效的 API 地址（Base URL）" };
+  }
+  try {
+    const headers: Record<string, string> = {
+      Accept: "application/json",
+    };
+    if (profile.apiKey.trim()) {
+      headers["Authorization"] = `Bearer ${profile.apiKey.trim()}`;
+    }
+    const fetchFn = getFetch();
+    const response = await fetchFn(url, {
+      method: "GET",
+      headers,
+    });
+    if (!response.ok) {
+      const errText = await response.text().catch(() => "");
+      return {
+        ok: false,
+        models: [],
+        message: `获取模型列表失败 (${response.status})`,
+        details: errText.slice(0, 600) || response.statusText,
+      };
+    }
+    const payload: any = await response.json();
+    const rawList: any[] = Array.isArray(payload?.data)
+      ? payload.data
+      : Array.isArray(payload?.models)
+        ? payload.models
+        : Array.isArray(payload)
+          ? payload
+          : [];
+    const seen = new Set<string>();
+    for (const item of rawList) {
+      const id =
+        typeof item === "string"
+          ? item
+          : typeof item?.id === "string"
+            ? item.id
+            : typeof item?.name === "string"
+              ? item.name.replace(/^models\//, "")
+              : "";
+      const cleaned = id.trim();
+      if (cleaned) seen.add(cleaned);
+    }
+    const models = Array.from(seen).sort((a, b) => a.localeCompare(b));
+    if (models.length === 0) {
+      return {
+        ok: false,
+        models: [],
+        message: "接口已返回，但未解析到可用模型，请手动输入模型名。",
+      };
+    }
+    return {
+      ok: true,
+      models,
+      message: `已获取 ${models.length} 个模型，可勾选加入常用列表。`,
+    };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    return {
+      ok: false,
+      models: [],
+      message: "获取模型列表失败，请检查网络或 API 地址。",
+      details: msg,
+    };
+  }
+}
+
 export async function testProfileConnection(
   profile: ApiProfile,
   model: string,
-): Promise<{ ok: boolean; message: string }> {
+): Promise<{ ok: boolean; message: string; details?: string }> {
+  if (!profile.baseUrl.trim()) {
+    return { ok: false, message: "请先填写 API 地址（Base URL）" };
+  }
+  if (!model.trim()) {
+    return { ok: false, message: "请先至少配置一个模型名称" };
+  }
   try {
+    const start = Date.now();
     const result = await streamChatCompletion({
       profile,
       model,
       messages: [{ role: "user", content: "Reply with OK." }],
       temperature: 0,
     });
+    const elapsed = Date.now() - start;
     return {
       ok: true,
-      message: `连接成功，模型返回: ${result.content.trim().slice(0, 60) || "(empty)"}`,
+      message: `连接成功（${elapsed} ms），模型 ${model} 返回: ${result.content.trim().slice(0, 60) || "OK"}`,
     };
   } catch (err) {
+    const full = err instanceof Error ? err.message : String(err);
+    const short = full.length > 100 ? `${full.slice(0, 100)}…` : full;
     return {
       ok: false,
-      message: err instanceof Error ? err.message : String(err),
+      message: `连接失败：${short}`,
+      details: full,
     };
   }
 }

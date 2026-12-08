@@ -4,6 +4,7 @@ export interface ApiProfile {
   baseUrl: string;
   apiKey: string;
   models: string[];
+  presetId?: string;
 }
 
 export interface PluginSettings {

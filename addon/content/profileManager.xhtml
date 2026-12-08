@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!DOCTYPE html>
+<html
+  xmlns="http://www.w3.org/1999/xhtml"
+  id="coreader-profile-window"
+>
+  <head>
+    <meta charset="utf-8" />
+    <title>Co-Reader · AI 供应商与模型配置</title>
+    <link rel="stylesheet" href="chrome://__addonRef__/content/profileManager.css" />
+  </head>
+  <body>
+    <aside class="pm-sidebar">
+      <div class="pm-sidebar-header">
+        <h1>AI 供应商配置</h1>
+        <button id="pm-add-btn" type="button" class="pm-btn pm-btn-primary">+ 新建</button>
+      </div>
+      <input
+        id="pm-search"
+        type="search"
+        class="pm-search"
+        placeholder="搜索配置名、地址或模型..."
+      />
+      <div id="pm-list" class="pm-list" role="listbox" aria-label="供应商配置列表"></div>
+    </aside>
+    <main id="pm-main" class="pm-main"></main>
+  </body>
+</html>

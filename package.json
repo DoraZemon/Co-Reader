@@ -1,7 +1,7 @@
 {
   "name": "co-reader",
   "type": "module",
-  "version": "0.1.4",
+  "version": "0.1.5",
   "description": "AI PDF co-reading assistant for Zotero with agentic PDF tools, context budget control, and pin anchoring",
   "config": {
     "addonName": "Co-Reader",

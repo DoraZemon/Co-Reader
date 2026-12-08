@@ -1,6 +1,7 @@
 import { config } from "../package.json";
 import { registerReaderIntegrations } from "./reader/readerHooks";
 import { renderPreferencesPane } from "./ui/preferences";
+import { renderProfileManagerWindow } from "./ui/profileManager";
 import { createZToolkit } from "./utils/ztoolkit";
 
 const STYLE_LINK_ID = "coreader-main-stylesheet";
@@ -124,10 +125,15 @@ async function onPrefsEvent(
   }
 }
 
+function onProfileManagerLoad(win: Window): void {
+  renderProfileManagerWindow(win);
+}
+
 export default {
   onStartup,
   onMainWindowLoad,
   onMainWindowUnload,
   onShutdown,
   onPrefsEvent,
+  onProfileManagerLoad,
 };
