@@ -2,6 +2,12 @@ import { config } from "../../package.json";
 import type { ApiProfile, PluginSettings } from "../types";
 
 const PREFIX = config.prefsPrefix;
+const listeners = new Set<() => void>();
+
+export function onSettingsChange(listener: () => void) {
+  listeners.add(listener);
+  return () => listeners.delete(listener);
+}
 
 export const DEFAULT_SYSTEM_PROMPT = `你是 Co-Reader，一个集成在 Zotero 中的论文与技术文档 AI 伴读助手。
 请遵循以下原则：
@@ -35,7 +41,13 @@ export function loadSettings(): PluginSettings {
       profiles = parsed.filter(
         (p): p is ApiProfile =>
           Boolean(p && typeof p.id === "string" && typeof p.baseUrl === "string"),
-      );
+      ).map(p => ({
+        ...p,
+        name: typeof p.name === "string" ? p.name : p.id,
+        apiKey: typeof p.apiKey === "string" ? p.apiKey : "",
+        models: Array.isArray(p.models) ? p.models.filter(model => typeof model === "string" && model.trim()) : [],
+        protocol: p.protocol === "responses" ? "responses" : "chat",
+      }));
     }
   } catch {
     profiles = [];
@@ -98,6 +110,7 @@ export function saveSettings(partial: Partial<PluginSettings>): PluginSettings {
   if (partial.systemPrompt !== undefined) {
     setRawPref("systemPrompt", next.systemPrompt);
   }
+  for (const listener of listeners) listener();
   return loadSettings();
 }
 

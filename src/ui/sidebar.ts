@@ -1,9 +1,15 @@
 import { generationControls } from "./generation";
+import { confirmIndexAction, runIndexAction, type IndexAction, type StorePage } from "./indexActions";
+import { answerMarkdown, webSource } from "../services/llm/citations";
+import { modelOptions, profileScope, resolveOptions, searchEnabled, validateOptions } from "../services/llm/modelOptions";
+import { currentIndex, validateIndex } from "../services/llm/vectorStores";
 import type {
+  ApiProfile,
   ChatSession,
   ChatTurn,
   DocumentStoreData,
   ImageAttachment,
+  ModelOptions,
   PinAnchor,
   QuoteRef,
 } from "../types";
@@ -15,6 +21,7 @@ import {
 import { saveTurnAsZoteroNote, sessionMarkdown } from "../services/zoteroNote";
 import {
   buildPdfToolDefinitions,
+  pdfPermissions,
   runAgentTurn,
 } from "../services/llm/agentLoop";
 import { estimateSessionContext } from "../services/llm/tokenEstimator";
@@ -37,6 +44,7 @@ import { renderMarkdownWithMath } from "../utils/markdown";
 import {
   getActiveProfileAndModel,
   loadSettings,
+  onSettingsChange,
   saveSettings,
 } from "../utils/prefs";
 import {
@@ -60,6 +68,9 @@ export class CoReaderSidebarController {
   private mounts = new Map<HTMLElement, { key: string; item: Zotero.Item }>();
   private windows = new Map<string, Window>();
   private revisions = new WeakMap<HTMLElement, number>();
+  private storePages = new Map<string, StorePage>();
+  private unsubscribe = onSettingsChange(() => this.refreshAll());
+  private panelState = new Map<string, { open: boolean; advanced: boolean; scroll: number }>();
 
   public unmount(container: HTMLElement) {
     this.revisions.set(container, (this.revisions.get(container) ?? 0) + 1);
@@ -67,6 +78,7 @@ export class CoReaderSidebarController {
   }
 
   public destroy() {
+    this.unsubscribe();
     for (const request of this.activeAbort.values()) request.abort();
     for (const container of this.mounts.keys()) this.unmount(container);
     for (const win of this.windows.values()) win.close();
@@ -366,6 +378,39 @@ export class CoReaderSidebarController {
     }
   }
 
+  private updateStatus(key: string, text: string) {
+    this.statusByKey.set(key, text);
+    for (const [host, entry] of this.mounts) {
+      if (entry.key !== key) continue;
+      const label = host.querySelector(".cr-status");
+      if (label) label.textContent = text;
+    }
+  }
+
+  private async manageIndex(doc: Document, profile: ApiProfile, store: DocumentStoreData,
+    options: ModelOptions, item: Zotero.Item, action: IndexAction) {
+    const key = store.attachmentKey;
+    if (this.activeAbort.has(key)) return;
+    const abort = createAbortController();
+    try {
+      if (!confirmIndexAction(doc, profile, store, item, action)) return;
+      this.activeAbort.set(key, abort);
+      this.rerenderIfMounted(key);
+      const message = await runIndexAction({
+        profile, store, options, item, action, pages: this.storePages, signal: abort.signal,
+        save: () => this.storage.save(store), status: text => this.updateStatus(key, text),
+      });
+      this.statusByKey.set(key, message);
+    } catch (error) {
+      this.statusByKey.set(key, abort.signal.aborted ?
+        "已停止等待。服务商可能已完成操作，请核实云端记录。" :
+        "文件检索操作失败。" + (error instanceof Error ? error.message : String(error)));
+    } finally {
+      if (this.activeAbort.get(key) === abort) this.activeAbort.delete(key);
+      this.rerenderIfMounted(key);
+    }
+  }
+
   private rerenderIfMounted(attachmentKey: string): void {
     for (const [container, binding] of this.mounts) {
       if (binding.key === attachmentKey && container.isConnected) {
@@ -406,13 +451,28 @@ export class CoReaderSidebarController {
     const draft = this.getDraft(attachmentKey);
     const reader =
       getActiveReaderByAttachmentKey(attachmentKey, sourceItem);
-    const isGenerating = this.activeAbort.has(attachmentKey);
+    const busy = this.activeAbort.has(attachmentKey);
+    const isGenerating = this.streamingText.has(attachmentKey);
     const liveStream = this.streamingText.get(attachmentKey) ?? "";
 
-    const tools = buildPdfToolDefinitions({
+    const { profile, model } = getActiveProfileAndModel();
+    const options = profile ? modelOptions(session, profile, model) : {};
+    const tools = buildPdfToolDefinitions(pdfPermissions({
       allowPdfRead: Boolean(reader && settings.allowPdfRead),
       allowPdfScreenshot: settings.allowPdfScreenshot,
-    });
+    }, options));
+    const settingsCurrent = () => {
+      const current = loadSettings();
+      const active = getActiveProfileAndModel();
+      if (active.profile?.id === profile?.id && active.profile?.baseUrl === profile?.baseUrl &&
+          active.profile?.scopeId === profile?.scopeId && active.profile?.apiKey === profile?.apiKey &&
+          active.profile?.protocol === profile?.protocol && active.model === model &&
+          current.allowPdfRead === settings.allowPdfRead && current.allowPdfScreenshot === settings.allowPdfScreenshot &&
+          this.mounts.get(container) === binding && session.id === store.activeSessionId) return true;
+      this.statusByKey.set(attachmentKey, "设置已变更，请核对模型和权限后重试。");
+      this.rerenderIfMounted(attachmentKey);
+      return false;
+    };
     const estimate = estimateSessionContext({
       session,
       systemPrompt: settings.systemPrompt,
@@ -425,6 +485,16 @@ export class CoReaderSidebarController {
     container.replaceChildren();
     const root = htmlEl("div");
     root.className = "cr-root";
+    const openLink = (event: MouseEvent) => {
+      const link = (event.target as Element | null)?.closest?.("a");
+      if (!link) return;
+      event.preventDefault();
+      event.stopPropagation();
+      const target = webSource(link.getAttribute("href"));
+      if (event.isTrusted && event.button <= 1 && target?.kind === "web") Zotero.launchURL(target.url);
+    };
+    root.addEventListener("click", openLink);
+    root.addEventListener("auxclick", openLink);
 
     // 1. Header: Session selector + New/Delete + Model switcher
     const header = htmlEl("div");
@@ -509,7 +579,7 @@ export class CoReaderSidebarController {
       if (detached) doc.defaultView?.close();
       else this.detach(attachmentKey, binding.item);
     };
-    sessSelect.disabled = newBtn.disabled = clearBtn.disabled = isGenerating;
+    sessSelect.disabled = newBtn.disabled = clearBtn.disabled = busy;
     header.append(sessSelect, newBtn, pop, clearBtn);
     root.appendChild(header);
 
@@ -517,7 +587,6 @@ export class CoReaderSidebarController {
     const toolbar = htmlEl("div");
     toolbar.className = "cr-toolbar-row";
 
-    const { profile, model } = getActiveProfileAndModel();
     const modelSelect = htmlEl("select");
     modelSelect.className = "cr-budget-select";
     modelSelect.title = "切换当前模型";
@@ -536,11 +605,10 @@ export class CoReaderSidebarController {
           modelSelect.appendChild(opt);
         }
       }
-      modelSelect.disabled = isGenerating;
+      modelSelect.disabled = busy;
       modelSelect.addEventListener("change", () => {
         const [activeProfileId, activeModel] = JSON.parse(modelSelect.value);
         saveSettings({ activeProfileId, activeModel });
-        this.refreshAll();
       });
     }
 
@@ -554,10 +622,9 @@ export class CoReaderSidebarController {
       const cb = htmlEl("input");
       cb.type = "checkbox";
       cb.checked = checked;
-      cb.disabled = isGenerating;
+      cb.disabled = busy;
       cb.addEventListener("change", () => {
         onChange(cb.checked);
-        this.refreshAll();
       });
       const txt = htmlEl("span");
       txt.textContent = label;
@@ -603,7 +670,28 @@ export class CoReaderSidebarController {
     });
 
     ctxBar.append(ctxInfo, budgetSelect);
-    root.append(ctxBar, generationControls(doc, session, isGenerating, () => this.storage.save(store)));
+    budgetSelect.disabled = busy;
+    root.appendChild(ctxBar);
+    const state = this.panelState.get(attachmentKey) ?? { open: false, advanced: false, scroll: 0 };
+    this.panelState.set(attachmentKey, state);
+    if (profile && model) {
+      const panel = generationControls(doc, {
+        profile, options, busy, isPdf: binding.item.isPDFAttachment(),
+        index: currentIndex(store, profile), page: this.storePages.get(profileScope(profile)),
+        save: () => this.storage.save(store),
+        redraw: () => this.rerenderIfMounted(attachmentKey),
+        onIndex: (action) => {
+          if (settingsCurrent()) void this.manageIndex(doc, profile, store, options, binding.item, action);
+        },
+      });
+      const advanced = panel.querySelector("details")!;
+      panel.open = state.open;
+      advanced.open = state.advanced;
+      panel.ontoggle = () => { if (panel.isConnected) state.open = panel.open; };
+      advanced.ontoggle = () => { if (advanced.isConnected) state.advanced = advanced.open; };
+      panel.onscroll = () => { if (panel.isConnected) state.scroll = panel.scrollTop; };
+      root.appendChild(panel);
+    }
 
     // 4. Messages list
     const msgList = htmlEl("div");
@@ -649,9 +737,10 @@ export class CoReaderSidebarController {
 
     // 5. Status bar
     const statusText = this.statusByKey.get(attachmentKey) ?? "";
-    if (statusText || isGenerating) {
+    if (statusText || busy) {
       const statusEl = htmlEl("div");
       statusEl.className = "cr-status";
+      statusEl.setAttribute("role", "status");
       statusEl.textContent = statusText;
       root.appendChild(statusEl);
     }
@@ -710,17 +799,8 @@ export class CoReaderSidebarController {
       composer.appendChild(imgList);
     }
 
-    const send = () => {
-      const current = loadSettings();
-      const active = getActiveProfileAndModel();
-      if (active.profile?.id !== profile?.id || active.profile?.baseUrl !== profile?.baseUrl ||
-          active.model !== model || current.allowPdfRead !== settings.allowPdfRead ||
-          current.allowPdfScreenshot !== settings.allowPdfScreenshot) {
-        this.statusByKey.set(attachmentKey, "设置已变更，请核对模型和权限后再次发送。");
-        this.rerenderIfMounted(attachmentKey);
-        return;
-      }
-      void this.handleSend(attachmentKey, sourceItem);
+    const send = (retry = false) => {
+      if (settingsCurrent()) void this.handleSend(attachmentKey, sourceItem, retry);
     };
     const textarea = htmlEl("textarea");
     textarea.className = "cr-textarea";
@@ -767,6 +847,9 @@ export class CoReaderSidebarController {
       ["解读", "请解释所引内容的概念、假设和推导，用一个例子说明。"],
       ["精读", "请核对论文，按研究问题、方法、关键结果、局限总结，并标注证据页码。"],
       ["审稿", "请核对实验设计、基线与消融，区分已验证的结论和推测，标注页码。"],
+      ...(profile && searchEnabled(resolveOptions(profile, options)) ? [
+        ["查证", "请用已开启的检索工具核对论文中的关键主张。分列原文证据、外部资料和仍不能确认的部分，附上可追溯的来源。"],
+      ] : []),
     ]) {
       const button = htmlEl("button");
       button.className = "cr-mini-btn";
@@ -865,11 +948,19 @@ export class CoReaderSidebarController {
 
     leftBtns.append(snipBtn, fullPageBtn, pinBtn);
 
+    if (!busy && session.turns[session.turns.length - 1]?.role === "user") {
+      const retry = htmlEl("button");
+      retry.className = "cr-btn";
+      retry.textContent = "重试上题";
+      retry.title = "用当前模型重新回答上次提问，保留输入框草稿";
+      retry.onclick = () => send(true);
+      leftBtns.appendChild(retry);
+    }
     const sendBtn = htmlEl("button");
-    sendBtn.className = isGenerating ? "cr-btn cr-btn-danger" : "cr-btn cr-btn-primary";
-    sendBtn.textContent = isGenerating ? "停止" : "发送";
+    sendBtn.className = busy ? "cr-btn cr-btn-danger" : "cr-btn cr-btn-primary";
+    sendBtn.textContent = busy ? "停止" : "发送";
     sendBtn.addEventListener("click", () => {
-      if (isGenerating) {
+      if (busy) {
         this.activeAbort.get(attachmentKey)?.abort();
       } else {
         send();
@@ -882,6 +973,8 @@ export class CoReaderSidebarController {
 
     container.appendChild(root);
 
+    const panel = root.querySelector<HTMLElement>(".cr-generation");
+    if (panel && state.open) panel.scrollTop = state.scroll;
     msgList.scrollTop = msgList.scrollHeight;
   }
 
@@ -928,7 +1021,7 @@ export class CoReaderSidebarController {
     copy.className = "cr-mini-btn";
     copy.textContent = "复制";
     copy.onclick = () => {
-      Zotero.Utilities.Internal.copyTextToClipboard(turn.content);
+      Zotero.Utilities.Internal.copyTextToClipboard(answerMarkdown(turn));
       copy.textContent = "已复制";
     };
     actWrap.appendChild(copy);
@@ -1021,16 +1114,36 @@ export class CoReaderSidebarController {
       const details = htmlEl("details");
       details.className = "cr-tool-details";
       const summary = htmlEl("summary");
-      summary.textContent = `📖 AI 查阅了 PDF（${turn.toolCalls.length} 次工具调用）`;
+      const names = { web: "联网", file: "文件", pdf: "PDF" };
+      const counts = (["web", "file", "pdf"] as const).map(origin => {
+        const count = turn.toolCalls!.filter(call => (call.origin ?? "pdf") === origin).length;
+        return count ? names[origin] + " " + count : "";
+      });
+      summary.textContent = "查阅记录 · " + counts.filter(Boolean).join(" · ");
       details.appendChild(summary);
 
       for (const tc of turn.toolCalls) {
         const item = htmlEl("div");
         item.className = "cr-tool-item";
-        item.textContent = `${tc.name}${tc.pageNumber ? ` [P.${tc.pageNumber}]` : ""}: ${tc.argumentsJson}`;
+        item.textContent = [tc.name, tc.pageNumber && "[P." + tc.pageNumber + "]", tc.argumentsJson].filter(Boolean).join(" · ");
         const excerpt = htmlEl("div");
         excerpt.textContent = tc.resultText;
         item.appendChild(excerpt);
+        for (const source of tc.sources ?? []) {
+          if (source.kind === "file") {
+            const filename = htmlEl("div");
+            filename.textContent = source.title;
+            item.appendChild(filename);
+          } else {
+            const link = webSource(source.url, source.title);
+            if (link?.kind !== "web") continue;
+            const anchor = htmlEl("a");
+            anchor.textContent = link.title;
+            anchor.href = link.url;
+            anchor.title = link.url;
+            item.appendChild(anchor);
+          }
+        }
         if (tc.imageDataUrl) {
           const img = htmlEl("img");
           img.src = tc.imageDataUrl;
@@ -1047,7 +1160,8 @@ export class CoReaderSidebarController {
     // Body (Markdown + KaTeX + clickable [P.n] citations)
     const body = htmlEl("div");
     body.className = "cr-msg-body";
-    setHtmlContent(body, renderMarkdownWithMath(turn.content), turn.content);
+    const markdown = answerMarkdown(turn);
+    setHtmlContent(body, renderMarkdownWithMath(markdown), markdown);
     body.querySelectorAll<HTMLButtonElement>(".cr-page-cite").forEach((btn) => {
       btn.addEventListener("click", () => {
         const page = Number(btn.dataset.page || 0);
@@ -1057,6 +1171,17 @@ export class CoReaderSidebarController {
       });
     });
     card.appendChild(body);
+    if (turn.model) {
+      const meta = htmlEl("small");
+      meta.className = "cr-response-meta";
+      const usage = turn.usage;
+      meta.textContent = [
+        turn.model, turn.protocol === "responses" ? "Responses" : "Chat",
+        usage && "输入 " + usage.promptTokens + " / 输出 " + usage.completionTokens,
+        usage?.reasoningTokens && "含推理 " + usage.reasoningTokens,
+      ].filter(Boolean).join(" · ");
+      card.appendChild(meta);
+    }
 
     return card;
   }
@@ -1064,12 +1189,13 @@ export class CoReaderSidebarController {
   private async handleSend(
     attachmentKey: string,
     sourceItem?: Zotero.Item,
+    retry = false,
   ): Promise<void> {
     if (this.activeAbort.has(attachmentKey)) return;
 
     const draft = this.getDraft(attachmentKey);
     const trimmed = draft.text.trim();
-    if (!trimmed && draft.quotes.length === 0 && draft.images.length === 0) {
+    if (!retry && !trimmed && draft.quotes.length === 0 && draft.images.length === 0) {
       return;
     }
 
@@ -1090,46 +1216,60 @@ export class CoReaderSidebarController {
       getActiveReaderByAttachmentKey(attachmentKey, sourceItem);
 
     if (this.activeAbort.has(attachmentKey)) return;
-    const userTurn: ChatTurn = {
-      id: createId("msg"),
-      role: "user",
-      content: trimmed || "请帮我分析以上引用/截图内容。",
-      quotes: draft.quotes.length ? [...draft.quotes] : undefined,
-      images: draft.images.length ? [...draft.images] : undefined,
-      createdAt: Date.now(),
-    };
-
-    // Auto-title first turn
-    if (session.turns.length === 0 && trimmed) {
-      session.title = trimmed.replace(/\s+/g, " ").slice(0, 18);
+    const generation = resolveOptions(profile, modelOptions(session, profile, model));
+    try {
+      validateOptions(generation);
+      validateIndex(store, profile, generation);
+    } catch (error) {
+      this.statusByKey.set(attachmentKey, error instanceof Error ? error.message : String(error));
+      this.rerenderIfMounted(attachmentKey);
+      return;
     }
-
-    // Auto-pin on current PDF page when enabled
-    if (settings.autoPinOnSend && reader) {
-      const pinPage =
-        userTurn.quotes?.[0]?.pageNumber ??
-        userTurn.images?.[0]?.pageNumber ??
-        getCurrentPageNumber(reader);
-      const pin: PinAnchor = {
-        id: createId("pin"),
-        messageId: userTurn.id,
-        sessionId: session.id,
-        pageNumber: pinPage,
-        x: 0.92,
-        y: 0.12 + ((store.pins.filter((p) => p.pageNumber === pinPage).length * 0.08) % 0.72),
-        label: userTurn.content.slice(0, 14),
+    if (retry && session.turns[session.turns.length - 1]?.role !== "user") return;
+    const state = this.panelState.get(attachmentKey);
+    if (state) state.open = false;
+    if (!retry) {
+      const userTurn: ChatTurn = {
+        id: createId("msg"),
+        role: "user",
+        content: trimmed || "请帮我分析以上引用/截图内容。",
+        quotes: draft.quotes.length ? [...draft.quotes] : undefined,
+        images: draft.images.length ? [...draft.images] : undefined,
         createdAt: Date.now(),
       };
-      store.pins.push(pin);
-      userTurn.pinIds = [pin.id];
-      this.pinManager.setPins(attachmentKey, store.pins, reader);
-    }
 
-    session.turns.push(userTurn);
-    session.updatedAt = Date.now();
-    draft.text = "";
-    draft.quotes = [];
-    draft.images = [];
+      // Auto-title first turn
+      if (session.turns.length === 0 && trimmed) {
+        session.title = trimmed.replace(/\s+/g, " ").slice(0, 18);
+      }
+
+      // Auto-pin on current PDF page when enabled
+      if (settings.autoPinOnSend && reader) {
+        const pinPage =
+          userTurn.quotes?.[0]?.pageNumber ??
+          userTurn.images?.[0]?.pageNumber ??
+          getCurrentPageNumber(reader);
+        const pin: PinAnchor = {
+          id: createId("pin"),
+          messageId: userTurn.id,
+          sessionId: session.id,
+          pageNumber: pinPage,
+          x: 0.92,
+          y: 0.12 + ((store.pins.filter((p) => p.pageNumber === pinPage).length * 0.08) % 0.72),
+          label: userTurn.content.slice(0, 14),
+          createdAt: Date.now(),
+        };
+        store.pins.push(pin);
+        userTurn.pinIds = [pin.id];
+        this.pinManager.setPins(attachmentKey, store.pins, reader);
+      }
+
+      session.turns.push(userTurn);
+      session.updatedAt = Date.now();
+      draft.text = "";
+      draft.quotes = [];
+      draft.images = [];
+    }
     const abortController = createAbortController();
     this.activeAbort.set(attachmentKey, abortController);
     this.streamingText.set(attachmentKey, "");
@@ -1161,14 +1301,7 @@ export class CoReaderSidebarController {
         documentMeta,
         pdfRuntime,
         signal: abortController.signal,
-        onStatusChange: (status) => {
-          this.statusByKey.set(attachmentKey, status);
-          for (const [host, entry] of this.mounts) {
-            if (entry.key !== attachmentKey) continue;
-            const label = host.querySelector(".cr-status");
-            if (label) label.textContent = status;
-          }
-        },
+        onStatusChange: status => this.updateStatus(attachmentKey, status),
         onTextDelta: (acc) => {
           this.streamingText.set(attachmentKey, acc);
           if (framePending) return;
@@ -1194,6 +1327,9 @@ export class CoReaderSidebarController {
         id: createId("msg"),
         role: "assistant",
         content: result.finalText || "(模型未返回文本)",
+        sources: result.sources?.length ? result.sources : undefined,
+        model,
+        protocol: generation.protocol,
         toolCalls: result.toolCalls.length ? result.toolCalls : undefined,
         usage: result.aggregatedUsage,
         createdAt: Date.now(),

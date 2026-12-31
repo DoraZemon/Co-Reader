@@ -1,5 +1,6 @@
 import type { ChatSession, ChatTurn } from "../types";
 import { renderMarkdownWithMath } from "../utils/markdown";
+import { answerMarkdown } from "./llm/citations";
 
 function pageUrl(item: Zotero.Item, page: number): string | null {
   if (!item.isPDFAttachment() || !Number.isSafeInteger(page) || page < 1) return null;
@@ -25,7 +26,7 @@ export function sessionMarkdown(session: ChatSession, item: Zotero.Item): string
       if (image.pageNumber) pages.add(image.pageNumber);
       lines.push("（附图已省略）");
     }
-    lines.push(turn.content);
+    lines.push(answerMarkdown(turn));
     renderMarkdownWithMath(turn.content, { notePageUrl: page => {
       pages.add(page);
       return null;
@@ -83,7 +84,7 @@ export async function saveTurnAsZoteroNote(params: {
   }
 
   sections.push(`<h3>AI 回答</h3>`);
-  sections.push(renderMarkdownWithMath(assistantTurn.content, { notePageUrl }));
+  sections.push(renderMarkdownWithMath(answerMarkdown(assistantTurn), { notePageUrl }));
 
   const note = new Zotero.Item("note");
   note.libraryID = libraryID;

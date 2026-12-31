@@ -239,7 +239,8 @@ export function renderPreferencesPane(win: Window): void {
     summaryP.className = "cr-pref-summary";
     if (activeProfile) {
       const hasKey = activeProfile.apiKey.trim().length > 0;
-      summaryP.textContent = `接口地址：${activeProfile.baseUrl} · 已配置 ${activeProfile.models.length} 个常用模型 · API Key：${hasKey ? "已填写" : "未填写"}`;
+      const protocol = activeProfile.protocol === "responses" ? "Responses API" : "Chat Completions";
+      summaryP.textContent = `${protocol} · ${activeProfile.baseUrl} · ${activeProfile.models.length} 个常用模型 · API Key ${hasKey ? "已填写" : "未填写"}`;
     } else {
       summaryP.textContent =
         "点击「⚙ 管理配置...」可从 OpenAI、DeepSeek、Gemini、OpenRouter、硅基流动、通义千问、Ollama 等平台预设快速创建配置，并支持一键拉取模型列表。";

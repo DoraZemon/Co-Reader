@@ -1,19 +1,32 @@
 import type {
+  AnswerSource,
   ApiProfile,
-  GenerationOptions,
+  ModelOptions,
   OpenAIChatMessage,
   OpenAIToolDefinition,
   RequestUsage,
+  ToolCallRecord,
 } from "../../types";
-import { createTextDecoder, getFetch } from "../../utils/runtime";
+import { addSource, collectAnnotations, webSource } from "./citations";
+import { allowedDomains, resolveOptions } from "./modelOptions";
+import { streamResponses } from "./responses";
+import { apiRequest, apiUrl, completionUrl, extractUsage, readEvents } from "./transport";
+
+export { extractUsage } from "./transport";
 
 export interface StreamCompletionResult {
   reasoning?: string;
+  reasoningDetails?: Record<string, unknown>[];
+  routerReasoning?: string;
+  responseOutput?: Record<string, unknown>[];
+  sources?: AnswerSource[];
+  hostedCalls?: ToolCallRecord[];
   content: string;
   toolCalls: Array<{
     id: string;
     name: string;
     argumentsJson: string;
+    extraContent?: Record<string, unknown>;
   }>;
   finishReason: string | null;
   usage?: RequestUsage;
@@ -24,242 +37,203 @@ export interface StreamCompletionOptions {
   model: string;
   messages: OpenAIChatMessage[];
   tools?: OpenAIToolDefinition[];
-  generation?: GenerationOptions;
+  generation?: ModelOptions;
   temperature?: number;
   signal?: AbortSignal;
   onTextDelta?: (delta: string) => void;
+  onStatusChange?: (status: string) => void;
 }
 
 export function normalizeBaseUrl(baseUrl: string): string {
-  const trimmed = baseUrl.trim().replace(/\/+$/, "");
-  if (!trimmed) return "";
-  if (trimmed.endsWith("/chat/completions")) {
-    return trimmed;
-  }
-  if (/\/(v\d+|openai|v1beta|beta)$/i.test(trimmed)) {
-    return `${trimmed}/chat/completions`;
-  }
-  return `${trimmed}/v1/chat/completions`;
+  return completionUrl(baseUrl, "chat");
 }
 
 export function normalizeModelsUrl(baseUrl: string): string {
-  const trimmed = baseUrl.trim().replace(/\/+$/, "");
-  if (!trimmed) return "";
-  if (trimmed.endsWith("/chat/completions")) {
-    return `${trimmed.slice(0, -"/chat/completions".length)}/models`;
-  }
-  if (trimmed.endsWith("/models")) {
-    return trimmed;
-  }
-  if (/\/(v\d+|openai|v1beta|beta)$/i.test(trimmed)) {
-    return `${trimmed}/models`;
-  }
-  return `${trimmed}/v1/models`;
+  return apiUrl(baseUrl, "models");
 }
 
-export function extractUsage(rawUsage: any): RequestUsage | undefined {
-  if (!rawUsage || typeof rawUsage !== "object") return undefined;
-  const promptTokens = Number(rawUsage.prompt_tokens ?? rawUsage.input_tokens ?? 0);
-  const completionTokens = Number(
-    rawUsage.completion_tokens ?? rawUsage.output_tokens ?? 0,
-  );
-  const totalTokens = Number(
-    rawUsage.total_tokens ?? promptTokens + completionTokens,
-  );
-  const cachedTokensRaw =
-    rawUsage.prompt_tokens_details?.cached_tokens ??
-    rawUsage.prompt_cache_hit_tokens ??
-    rawUsage.cached_tokens;
-  const cachedTokens =
-    cachedTokensRaw !== undefined ? Number(cachedTokensRaw) : undefined;
-
-  if (promptTokens === 0 && completionTokens === 0 && totalTokens === 0) {
-    return undefined;
-  }
-  return {
-    promptTokens,
-    completionTokens,
-    totalTokens,
-    cachedTokens,
-  };
+/** Explicit selection only. Never retry a request on another API or drop a tool silently. */
+export function complete(options: StreamCompletionOptions) {
+  const generation = resolveOptions(options.profile, options.generation ?? {});
+  const request = { ...options, generation };
+  return generation.protocol === "responses" ? streamResponses(request) : streamChatCompletion(request);
 }
 
-/**
- * Streams a chat completion from any OpenAI-compatible endpoint,
- * parsing SSE chunks for text deltas, tool calls, and token/cache usage.
- */
+export function chatPayload(options: StreamCompletionOptions): Record<string, unknown> {
+  const { model, messages, tools, temperature, generation = {} } = options;
+  const body: Record<string, unknown> = { model, messages, stream: generation.mode !== "json" };
+  if (!generation.mode) body.stream_options = { include_usage: true };
+  if (generation.thinking === "openrouter") {
+    body.reasoning = generation.effort ? { effort: generation.effort } : { enabled: true };
+  } else if (generation.effort) body.reasoning_effort = generation.effort;
+  if (generation.limit) {
+    body[generation.limitField === "max_tokens" ? "max_tokens" : "max_completion_tokens"] =
+      generation.limit;
+  }
+  if (temperature !== undefined) body.temperature = temperature;
+  if (generation.thinking === "enabled" || generation.thinking === "disabled") {
+    body.thinking = { type: generation.thinking };
+  } else if (generation.thinking === "qwen-on" || generation.thinking === "qwen-off") {
+    body.enable_thinking = generation.thinking === "qwen-on";
+    if (body.enable_thinking && generation.thinkingBudget)
+      body.thinking_budget = generation.thinkingBudget;
+  }
+  if (generation.chatSearch === "openai") {
+    body.web_search_options = generation.searchContext
+      ? { search_context_size: generation.searchContext }
+      : {};
+  }
+  if (generation.chatSearch === "dashscope") {
+    body.enable_search = true;
+    body.search_options = { search_strategy: "agent", enable_source: true };
+  }
+  const enabledTools: unknown[] = [...(tools ?? [])];
+  if (generation.chatSearch === "openrouter") {
+    const domains = allowedDomains(generation.domains);
+    const parameters = {
+      ...(domains.length && { allowed_domains: domains }),
+      ...(generation.searchContext && { search_context_size: generation.searchContext }),
+    };
+    enabledTools.push({
+      type: "openrouter:web_search",
+      ...(Object.keys(parameters).length && { parameters }),
+    });
+  }
+  if (generation.chatSearch === "zhipu") {
+    enabledTools.push({
+      type: "web_search",
+      web_search: { enable: true, search_result: true, search_engine: "search_pro" },
+    });
+  }
+  if (enabledTools.length) {
+    body.tools = enabledTools;
+    body.tool_choice = "auto";
+  }
+  return body;
+}
+
 export async function streamChatCompletion(
   options: StreamCompletionOptions,
 ): Promise<StreamCompletionResult> {
-  const { profile, model, messages, tools, temperature, signal, onTextDelta } =
-    options;
-
-  const url = normalizeBaseUrl(profile.baseUrl);
-  const body: Record<string, unknown> = {
-    model,
-    messages,
-    stream: options.generation?.mode !== "json",
-  };
-  const generation = options.generation;
-  if (!generation?.mode) body.stream_options = { include_usage: true };
-  if (generation?.effort) body.reasoning_effort = generation.effort;
-  if (generation?.limit) {
-    body[generation.limitField === "max_tokens" ? "max_tokens" : "max_completion_tokens"] = generation.limit;
-  }
-  if (temperature !== undefined) {
-    body.temperature = temperature;
-  }
-  if (tools && tools.length > 0) {
-    body.tools = tools;
-    body.tool_choice = "auto";
-  }
-
-  const headers: Record<string, string> = {
-    "Content-Type": "application/json",
-  };
-  if (profile.apiKey.trim()) {
-    headers["Authorization"] = `Bearer ${profile.apiKey.trim()}`;
-  }
-
-  const fetchFn = getFetch();
-  const response = await fetchFn(url, {
-    method: "POST",
-    headers,
-    body: JSON.stringify(body),
-    signal,
-  });
-
-  if (!response.ok) {
-    const errText = await response.text().catch(() => "");
-    throw new Error(
-      `API 请求失败 (${response.status}): ${errText.slice(0, 400) || response.statusText}`,
-    );
-  }
-
-  // Fallback if provider ignores stream:true and returns plain JSON
-  const contentType = response.headers.get("content-type") || "";
-  if (!body.stream || contentType.includes("application/json")) {
-    const data: any = await response.json();
-    if (data?.error) throw new Error(data.error.message || "API 返回错误");
-    const choice = data?.choices?.[0];
-    const text = choice?.message?.content ?? "";
-    if (text && onTextDelta) {
-      onTextDelta(text);
-    }
-    const toolCalls = (choice?.message?.tool_calls ?? []).map((tc: any) => ({
-      id: tc.id || `call_${Math.random().toString(36).slice(2, 8)}`,
-      name: tc.function?.name || "",
-      argumentsJson: tc.function?.arguments || "{}",
-    }));
-    if (!text.trim() && !toolCalls.length) throw new Error("没有收到回答，请检查模型和输出上限");
-    return {
-      reasoning: choice?.message?.reasoning_content,
-      content: text,
-      toolCalls,
-      finishReason: choice?.finish_reason ?? null,
-      usage: extractUsage(data?.usage),
-    };
-  }
-
-  if (!response.body) {
-    throw new Error("响应体为空，无法读取流式输出");
-  }
-
-  const reader = response.body.getReader() as ReadableStreamDefaultReader<Uint8Array>;
-  const decoder = createTextDecoder();
-
-  let reasoning = "";
-  let finished = false;
-  let buffer = "";
-  let content = "";
-  let finishReason: string | null = null;
-  let usage: RequestUsage | undefined;
-
-  const toolCallsMap = new Map<
-    number,
-    { id: string; name: string; argumentsJson: string }
-  >();
-
-  const processLine = (line: string) => {
-    const trimmed = line.trim();
-    if (!trimmed || !trimmed.startsWith("data:")) return;
-    const payload = trimmed.slice(5).trim();
-    if (payload === "[DONE]") { finished = true; return; }
-
-    let parsed: any;
-    try {
-      parsed = JSON.parse(payload);
-    } catch {
-      return;
-    }
-
-    if (parsed?.error) throw new Error(parsed.error.message || "流式 API 返回错误");
-    if (parsed.usage) {
-      usage = extractUsage(parsed.usage) ?? usage;
-    }
-
-    const choice = parsed.choices?.[0];
-    if (!choice) return;
-    if (choice.finish_reason) {
-      finishReason = choice.finish_reason;
-    }
-
-    const delta = choice.delta;
-    if (!delta) return;
-    if (typeof delta.reasoning_content === "string") reasoning += delta.reasoning_content;
-
-    if (typeof delta.content === "string" && delta.content.length > 0) {
-      content += delta.content;
-      onTextDelta?.(delta.content);
-    }
-
-    if (Array.isArray(delta.tool_calls)) {
-      for (const tcDelta of delta.tool_calls) {
-        const index = Number(tcDelta.index ?? 0);
-        const existing = toolCallsMap.get(index) ?? {
-          id: tcDelta.id || `call_${index}_${Date.now().toString(36)}`,
-          name: "",
-          argumentsJson: "",
-        };
-        if (tcDelta.id) existing.id = tcDelta.id;
-        if (tcDelta.function?.name) existing.name += tcDelta.function.name;
-        if (tcDelta.function?.arguments) {
-          existing.argumentsJson += tcDelta.function.arguments;
+  const body = chatPayload(options);
+  return apiRequest(
+    options.profile,
+    "chat/completions",
+    {
+      method: "POST",
+      body: JSON.stringify(body),
+      signal: options.signal,
+    },
+    async (response, activity) => {
+      let content = "";
+      let reasoning = "";
+      let routerReasoning = "";
+      const reasoningDetails: Record<string, unknown>[] = [];
+      let finishReason: string | null = null;
+      let usage: RequestUsage | undefined;
+      const annotations: unknown[] = [];
+      const sources: AnswerSource[] = [];
+      const calls = new Map<number, StreamCompletionResult["toolCalls"][number]>();
+      const consume = (data: any) => {
+        if (data?.error) throw new Error(data.error.message || "API 返回错误");
+        usage = extractUsage(data?.usage) ?? usage;
+        const choice = data?.choices?.[0];
+        const delta = choice?.delta ?? choice?.message;
+        const results =
+          data?.search_info?.search_results ??
+          data?.output?.search_info?.search_results ??
+          delta?.search_info?.search_results ??
+          data?.web_search ??
+          delta?.web_search ??
+          data?.search_result ??
+          delta?.search_result;
+        if (Array.isArray(results)) {
+          for (const result of results)
+            addSource(sources, webSource(result?.url ?? result?.link, result?.title));
         }
-        toolCallsMap.set(index, existing);
+        if (choice?.finish_reason) finishReason = choice.finish_reason;
+        if (!delta) return;
+        if (typeof delta.reasoning_content === "string") reasoning += delta.reasoning_content;
+        if (typeof delta.reasoning === "string") routerReasoning += delta.reasoning;
+        if (Array.isArray(delta.reasoning_details)) {
+          for (const part of delta.reasoning_details) {
+            if (!part || typeof part !== "object") continue;
+            const last = reasoningDetails[reasoningDetails.length - 1];
+            if (
+              choice.delta &&
+              last &&
+              part.index != null &&
+              part.index === last.index &&
+              part.type === last.type &&
+              (!part.id || !last.id || part.id === last.id)
+            ) {
+              const merged = { ...last, ...part };
+              for (const field of ["text", "data", "summary"]) {
+                if (typeof last[field] === "string" && typeof part[field] === "string")
+                  merged[field] = last[field] + part[field];
+              }
+              reasoningDetails[reasoningDetails.length - 1] = merged;
+            } else reasoningDetails.push(part);
+          }
+        }
+        const text = delta.content || delta.refusal;
+        if (typeof text === "string") {
+          content += text;
+          options.onTextDelta?.(text);
+        }
+        if (Array.isArray(delta.annotations)) annotations.push(...delta.annotations);
+        if (!Array.isArray(delta.tool_calls)) return;
+        delta.tool_calls.forEach((part: any, pos: number) => {
+          const index = Number(part.index ?? pos);
+          const call = calls.get(index) ?? { id: "call_" + index, name: "", argumentsJson: "" };
+          if (part.id) call.id = part.id;
+          if (part.extra_content && typeof part.extra_content === "object")
+            call.extraContent = part.extra_content;
+          if (part.function?.name) call.name += part.function.name;
+          if (part.function?.arguments) call.argumentsJson += part.function.arguments;
+          calls.set(index, call);
+        });
+      };
+      if (!body.stream || response.headers.get("content-type")?.includes("json")) {
+        consume(await response.json());
+      } else {
+        const done = await readEvents(response, activity, consume);
+        if (calls.size && !done && !finishReason) throw new Error("工具调用流意外中断，已停止执行。");
       }
-    }
-  };
-
-  try {
-    while (!finished) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      buffer += decoder.decode(value, { stream: true });
-      const lines = buffer.split(/\r?\n/);
-      buffer = lines.pop() ?? "";
-      for (const line of lines) {
-        processLine(line);
-        if (finished) break;
+      if (calls.size && (finishReason === "length" || finishReason === "content_filter")) {
+        throw new Error("模型未完成工具调用，请检查输出上限和模型设置。");
       }
-    }
-    if (!finished && buffer.trim()) processLine(buffer);
-  } finally {
-    void reader.cancel().catch(() => {});
-  }
-  if (!content.trim() && !toolCallsMap.size) throw new Error("没有收到回答，请检查流式模式和输出上限");
-
-  const toolCalls = Array.from(toolCallsMap.entries())
-    .sort((a, b) => a[0] - b[0])
-    .map(([, tc]) => tc);
-
-  return {
-    reasoning: reasoning || undefined,
-    content,
-    toolCalls,
-    finishReason,
-    usage,
-  };
+      const toolCalls = [...calls].sort(([a], [b]) => a - b).map(([, call]) => call);
+      if (!content.trim() && !toolCalls.length)
+        throw new Error("没有收到回答，请检查响应模式和输出上限");
+      collectAnnotations(sources, annotations, content);
+      const hostedCalls: ToolCallRecord[] =
+        options.generation?.chatSearch && sources.length
+          ? [
+              {
+                id: "chat_search",
+                origin: "web",
+                name: options.generation.chatSearch,
+                argumentsJson: "",
+                resultText: "服务商返回的网页来源",
+                sources,
+                createdAt: Date.now(),
+              },
+            ]
+          : [];
+      return {
+        reasoning: reasoning || undefined,
+        content,
+        sources,
+        hostedCalls,
+        toolCalls,
+        finishReason,
+        usage,
+        ...(toolCalls.length && reasoningDetails.length && { reasoningDetails }),
+        ...(toolCalls.length && !reasoningDetails.length && routerReasoning && { routerReasoning }),
+      };
+    },
+  );
 }
 
 export async function fetchProfileModels(
@@ -270,27 +244,9 @@ export async function fetchProfileModels(
     return { ok: false, models: [], message: "请先填写有效的 API 地址（Base URL）" };
   }
   try {
-    const headers: Record<string, string> = {
-      Accept: "application/json",
-    };
-    if (profile.apiKey.trim()) {
-      headers["Authorization"] = `Bearer ${profile.apiKey.trim()}`;
-    }
-    const fetchFn = getFetch();
-    const response = await fetchFn(url, {
-      method: "GET",
-      headers,
-    });
-    if (!response.ok) {
-      const errText = await response.text().catch(() => "");
-      return {
-        ok: false,
-        models: [],
-        message: `获取模型列表失败 (${response.status})`,
-        details: errText.slice(0, 600) || response.statusText,
-      };
-    }
-    const payload: any = await response.json();
+    const payload: any = await apiRequest(profile, "models", { method: "GET" }, (response) =>
+      response.json(),
+    );
     const rawList: any[] = Array.isArray(payload?.data)
       ? payload.data
       : Array.isArray(payload?.models)
@@ -347,11 +303,10 @@ export async function testProfileConnection(
   }
   try {
     const start = Date.now();
-    const result = await streamChatCompletion({
+    const result = await complete({
       profile,
       model,
       messages: [{ role: "user", content: "Reply with OK." }],
-
     });
     const elapsed = Date.now() - start;
     return {

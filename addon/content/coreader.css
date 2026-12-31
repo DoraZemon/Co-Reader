@@ -1,5 +1,6 @@
 @import url("katex/katex.min.css");
 .cr-root {
+  overflow-y: auto;
   display: flex;
   flex-direction: column;
   height: 100%;
@@ -370,14 +371,39 @@
   gap: 5px;
 }
 .cr-quick button { padding: 4px 9px; }
-.cr-generation { padding: 5px 9px; font-size: 12px; }
-.cr-generation summary { cursor: pointer; }
-.cr-generation > div {
+.cr-generation {
+  flex: none;
+  max-height: min(52vh, 440px);
+  overflow-y: auto;
+  padding: 6px 9px;
+  font-size: 12px;
+  line-height: 1.45;
+  border-bottom: 1px solid #8883;
+  scrollbar-gutter: stable;
+}
+.cr-generation summary { cursor: pointer; font-weight: 500; }
+.cr-generation[open] > summary { color: light-dark(#1e40af, #93c5fd); }
+.cr-generation > div, .cr-advanced > div {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, max(128px, 35%)), 1fr));
   gap: 8px;
   margin: 8px 0;
 }
+.cr-generation .cr-wide { grid-column: 1 / -1; }
+.cr-generation > summary { overflow-wrap: anywhere; }
+.cr-generation[open] ~ .cr-messages > .cr-empty { display: none; }
+.cr-library, .cr-advanced { border-top: 1px solid #8883; padding-top: 7px; }
+.cr-index-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.cr-generation small, .cr-response-meta {
+  font-size: 11px;
+  line-height: 1.5;
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+  color: var(--fill-secondary, color-mix(in srgb, CanvasText 74%, Canvas));
+}
+.cr-response-meta { display: block; margin-top: 6px; }
+.cr-tool-item a { display: block; margin-top: 3px; }
+.cr-msg a { color: light-dark(#1e40af, #93c5fd); text-decoration: underline; cursor: pointer; overflow-wrap: anywhere; }
 .cr-generation label { min-width: 0; }
 .cr-generation :is(input, select) {
   display: block;
@@ -386,6 +412,8 @@
   color: FieldText;
   background: Field;
   padding: 3px;
+  font: inherit;
+  min-height: 27px;
   border: 1px solid #8887;
   border-radius: 4px;
 }

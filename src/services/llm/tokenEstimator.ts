@@ -46,6 +46,7 @@ export function estimateTurnTokens(turn: ChatTurn): number {
   }
   if (turn.toolCalls?.length) {
     for (const tc of turn.toolCalls) {
+      if (tc.origin) continue;
       total +=
         16 +
         estimateTextTokens(tc.name) +

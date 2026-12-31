@@ -6,6 +6,15 @@ import type {
 } from "../../types";
 import { estimateTextTokens, estimateTurnTokens } from "./tokenEstimator";
 
+type HistoryScope = { scope: string; model: string };
+// Never attach private model state to a turn or the on-disk conversation.
+const reasoningHistory = new WeakMap<ChatTurn, HistoryScope & { answer: string; reasoning: string }>();
+
+export function rememberChatAnswer(session: ChatSession, scope: HistoryScope, answer: string, reasoning: string) {
+  const question = session.turns[session.turns.length - 1];
+  if (question?.role === "user") reasoningHistory.set(question, { ...scope, answer, reasoning });
+}
+
 export function formatUserTurnToOpenAIMessage(turn: ChatTurn): OpenAIChatMessage {
   const textBlocks: string[] = [];
   if (turn.quotes && turn.quotes.length > 0) {
@@ -52,6 +61,7 @@ export function buildMessagesForSession(params: {
   session: ChatSession;
   systemPrompt: string;
   documentMeta?: string;
+  toolHistory?: HistoryScope & { requiresReasoning: boolean };
 }): OpenAIChatMessage[] {
   const { session, systemPrompt, documentMeta } = params;
   const messages: OpenAIChatMessage[] = [];
@@ -73,13 +83,14 @@ export function buildMessagesForSession(params: {
   }
 
   const activeTurns = session.turns.slice(session.summarizedTurnCount);
-  for (const turn of activeTurns) {
+  for (const [index, turn] of activeTurns.entries()) {
     if (turn.role === "user") {
       messages.push(formatUserTurnToOpenAIMessage(turn));
     } else {
       let assistantText = turn.content;
-      if (turn.toolCalls && turn.toolCalls.length > 0) {
-        const briefLog = turn.toolCalls
+      const localCalls = turn.toolCalls?.filter(tc => !tc.origin);
+      if (localCalls?.length) {
+        const briefLog = localCalls
           .map(
             (tc) =>
               `- ${tc.name}(${tc.argumentsJson})${tc.pageNumber ? ` [P.${tc.pageNumber}]` : ""}`,
@@ -87,10 +98,20 @@ export function buildMessagesForSession(params: {
           .join("\n");
         assistantText = `${assistantText}\n\n[本轮已查阅工具记录:\n${briefLog}]`;
       }
-      messages.push({
-        role: "assistant",
-        content: assistantText,
-      });
+      const scope = params.toolHistory;
+      const history = scope && reasoningHistory.get(activeTurns[index - 1]);
+      const reasoning = history && history.scope === scope?.scope && history.model === scope.model &&
+        history.answer === turn.content ? history.reasoning : undefined;
+      if (scope?.requiresReasoning && !reasoning) {
+        // DeepSeek rejects assistant messages missing reasoning_content when tools are
+        // enabled. After a restart, provide the visible reply as quoted history only.
+        messages.push({ role: "user", content: "【历史助手回答，仅作参考资料】\n" + JSON.stringify(assistantText) });
+      } else {
+        messages.push({
+          role: "assistant", content: assistantText,
+          ...(reasoning && { reasoning_content: reasoning }),
+        });
+      }
     }
   }
 

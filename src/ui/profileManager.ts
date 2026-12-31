@@ -2,9 +2,9 @@ import { config } from "../../package.json";
 import type { ApiProfile } from "../types";
 import {
   fetchProfileModels,
-  normalizeBaseUrl,
   testProfileConnection,
 } from "../services/llm/openaiClient";
+import { completionUrl } from "../services/llm/transport";
 import { createId } from "../services/storage";
 import { loadSettings, saveSettings } from "../utils/prefs";
 import {
@@ -68,14 +68,8 @@ export function openProfileManagerDialog(onChanged?: () => void): void {
   }
 }
 
-interface EditorDraft {
-  id: string;
+interface EditorDraft extends ApiProfile {
   isNew: boolean;
-  name: string;
-  baseUrl: string;
-  apiKey: string;
-  models: string[];
-  presetId?: string;
 }
 
 export function renderProfileManagerWindow(win: Window): void {
@@ -142,11 +136,8 @@ export function renderProfileManagerWindow(win: Window): void {
     const inferred =
       findPresetById(profile.presetId) ?? inferPresetFromBaseUrl(profile.baseUrl);
     draft = {
-      id: profile.id,
+      ...profile,
       isNew: false,
-      name: profile.name,
-      baseUrl: profile.baseUrl,
-      apiKey: profile.apiKey,
       models: profile.models.length ? [...profile.models] : ["gpt-4o-mini"],
       presetId: inferred?.id ?? profile.presetId,
     };
@@ -195,6 +186,7 @@ export function renderProfileManagerWindow(win: Window): void {
     }
     if (draft.baseUrl !== preset.baseUrl) {
       draft.apiKey = "";
+      draft.protocol = "chat";
       revealKey = false;
       draft.models = [...preset.defaultModels];
     }
@@ -244,11 +236,14 @@ export function renderProfileManagerWindow(win: Window): void {
       apiKey: draft.apiKey.trim(),
       models: cleanedModels,
       presetId: draft.presetId,
+      protocol: draft.protocol ?? "chat",
     };
 
     settings = loadSettings();
-    const exists = settings.profiles.some((p) => p.id === savedProfile.id);
-    const nextProfiles = exists
+    const previous = settings.profiles.find((p) => p.id === savedProfile.id);
+    savedProfile.scopeId = previous && (previous.apiKey !== savedProfile.apiKey || previous.baseUrl !== baseUrl)
+      ? createId("scope") : previous?.scopeId;
+    const nextProfiles = previous
       ? settings.profiles.map((p) => (p.id === savedProfile.id ? savedProfile : p))
       : [...settings.profiles, savedProfile];
 
@@ -292,6 +287,7 @@ export function renderProfileManagerWindow(win: Window): void {
     const copy: ApiProfile = {
       ...profile,
       id: createId("prof"),
+      scopeId: undefined,
       name: `${profile.name} (副本)`,
       models: [...profile.models],
     };
@@ -673,7 +669,7 @@ export function renderProfileManagerWindow(win: Window): void {
     const urlHint = el("p");
     urlHint.className = "pm-hint";
     const updateUrlHint = () => {
-      const resolved = normalizeBaseUrl(currentDraft.baseUrl);
+      const resolved = completionUrl(currentDraft.baseUrl, currentDraft.protocol);
       urlHint.textContent = resolved
         ? `实际请求地址：${resolved}`
         : "请输入完整的 OpenAI 兼容接口地址（例如 https://api.deepseek.com/v1）";
@@ -688,6 +684,35 @@ export function renderProfileManagerWindow(win: Window): void {
     urlBody.append(urlInput, urlHint);
     urlField.append(urlLbl, urlBody);
     scroll.appendChild(urlField);
+
+    const protocolField = el("div");
+    protocolField.className = "pm-field";
+    const protocolLabel = el("label");
+    protocolLabel.textContent = "默认接口";
+    protocolLabel.htmlFor = "pm-protocol";
+    const protocolBody = el("div");
+    protocolBody.className = "pm-field-body";
+    const protocol = el("select");
+    protocol.id = "pm-protocol";
+    protocol.className = "pm-input";
+    for (const [value, text] of [["chat", "Chat Completions（兼容模式）"], ["responses", "Responses API"]]) {
+      const option = el("option");
+      option.value = value;
+      option.textContent = text;
+      protocol.appendChild(option);
+    }
+    protocol.value = currentDraft.protocol ?? "chat";
+    protocol.onchange = () => {
+      currentDraft.protocol = protocol.value === "responses" ? "responses" : "chat";
+      dirty = true;
+      updateUrlHint();
+    };
+    const hint = el("p");
+    hint.className = "pm-hint";
+    hint.textContent = "测试连接使用此接口。可在每个对话中单独切换。更换地址或密钥后需重新选择检索设置，建议先清理旧账号的临时索引。";
+    protocolBody.append(protocol, hint);
+    protocolField.append(protocolLabel, protocolBody);
+    scroll.appendChild(protocolField);
 
     // 4. Models (Multi-model chips + Default star + Manual add + Fetch /models checklist)
     const modelField = el("div");
@@ -931,16 +956,7 @@ export function renderProfileManagerWindow(win: Window): void {
       statusDetails = "";
       renderMain();
 
-      const res = await testProfileConnection(
-        {
-          id: currentDraft.id,
-          name: currentDraft.name,
-          baseUrl: currentDraft.baseUrl,
-          apiKey: currentDraft.apiKey,
-          models: currentDraft.models,
-        },
-        testModel,
-      );
+      const res = await testProfileConnection({ ...currentDraft }, testModel);
       busyTesting = false;
       statusMessage = res.message;
       statusState = res.ok ? "ok" : "error";

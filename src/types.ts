@@ -1,3 +1,5 @@
+export type ApiProtocol = "chat" | "responses";
+
 export interface ApiProfile {
   id: string;
   name: string;
@@ -5,6 +7,9 @@ export interface ApiProfile {
   apiKey: string;
   models: string[];
   presetId?: string;
+  protocol?: ApiProtocol;
+  /** Rotated on endpoint/key changes. No credentials in conversation JSON. */
+  scopeId?: string;
 }
 
 export interface PluginSettings {
@@ -36,6 +41,9 @@ export interface ImageAttachment {
 }
 
 export interface ToolCallRecord {
+  origin?: "web" | "file";
+  status?: string;
+  sources?: AnswerSource[];
   id: string;
   name: string;
   argumentsJson: string;
@@ -50,7 +58,13 @@ export interface RequestUsage {
   completionTokens: number;
   totalTokens: number;
   cachedTokens?: number;
+  reasoningTokens?: number;
 }
+
+export type AnswerSource = { offsets?: number[] } & (
+  | { kind: "web"; url: string; title: string }
+  | { kind: "file"; fileId: string; title: string }
+);
 
 export interface PinAnchor {
   id: string;
@@ -71,6 +85,9 @@ export interface ChatTurn {
   quotes?: QuoteRef[];
   images?: ImageAttachment[];
   toolCalls?: ToolCallRecord[];
+  sources?: AnswerSource[];
+  model?: string;
+  protocol?: ApiProtocol;
   usage?: RequestUsage;
   pinIds?: string[];
   createdAt: number;
@@ -78,14 +95,43 @@ export interface ChatTurn {
 
 export interface GenerationOptions {
   mode?: "stream" | "json";
-  effort?: "low" | "medium" | "high";
+  effort?: "none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
   limit?: number;
   limitField?: "max_tokens";
   temperature?: number;
   toolLimit?: number;
 }
 
+export interface ModelOptions extends GenerationOptions {
+  protocol?: ApiProtocol;
+  pdfTools?: "off" | "text";
+  hostedLimit?: number;
+  web?: "web_search" | "web_search_preview";
+  domains?: string;
+  cacheOnly?: boolean;
+  searchContext?: "low" | "medium" | "high";
+  chatSearch?: "openai" | "dashscope" | "openrouter" | "zhipu";
+  files?: boolean;
+  storeIds?: string;
+  maxResults?: number;
+  searchPolicy?: "prefer" | "web" | "file";
+  verbosity?: "low" | "medium" | "high";
+  thinking?: "enabled" | "disabled" | "qwen-on" | "qwen-off" | "openrouter";
+  thinkingBudget?: number;
+}
+
+/** Only indexes explicitly created from the current attachment are managed. */
+export interface HostedIndex {
+  scope: string;
+  fileId: string;
+  storeId?: string;
+  expiresAt?: number;
+  status: "uploaded" | "in_progress" | "completed" | "failed";
+}
+
 export interface ChatSession {
+  modelOptions?: Array<{ scope: string; model: string; options: ModelOptions }>;
+  /** 0.2.x settings are used as defaults until this model has its own. */
   generation?: GenerationOptions;
   id: string;
   title: string;
@@ -106,6 +152,7 @@ export interface ChatSession {
 }
 
 export interface DocumentStoreData {
+  indexes?: HostedIndex[];
   version: number;
   attachmentKey: string;
   activeSessionId: string;
@@ -133,14 +180,19 @@ export interface OpenAIMessagePart {
 }
 
 export interface OpenAIChatMessage {
+  /** In-memory, ordered output for continuing a stateless Responses tool turn. */
+  responseOutput?: Record<string, unknown>[];
   role: "system" | "user" | "assistant" | "tool";
   content: string | OpenAIMessagePart[] | null;
   reasoning_content?: string;
+  reasoning_details?: Record<string, unknown>[];
+  reasoning?: string;
   tool_call_id?: string;
   name?: string;
   tool_calls?: Array<{
     id: string;
     type: "function";
+    extra_content?: Record<string, unknown>;
     function: {
       name: string;
       arguments: string;

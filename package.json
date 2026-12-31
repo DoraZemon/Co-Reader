@@ -1,8 +1,8 @@
 {
   "name": "co-reader",
   "type": "module",
-  "version": "0.2.0",
-  "description": "AI PDF co-reading assistant for Zotero with agentic PDF tools, context budget control, and pin anchoring",
+  "version": "0.3.0",
+  "description": "Zotero AI PDF reader with Chat Completions, Responses API, web and file search, and citations linked to your paper",
   "config": {
     "addonName": "Co-Reader",
     "addonID": "co-reader@dorazemon.github.io",
@@ -18,7 +18,8 @@
     "build": "node scripts/build.mjs && tsc --noEmit",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
-    "test:watch": "vitest"
+    "test:watch": "vitest",
+    "test:zotero": "python3 tests/zotero/run.py"
   },
   "dependencies": {
     "katex": "^0.19.1",
