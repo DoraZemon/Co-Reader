@@ -42,6 +42,7 @@ async function onStartup(): Promise<void> {
       );
       setEnabled(enabled);
     },
+    onDestroy: ({ body }) => addon.data.sidebar.unmount(body as unknown as HTMLElement),
     onRender: ({ body, item, doc, tabType }) => {
       const container = body as unknown as HTMLElement;
       addon.data.sidebar.renderShell(container, doc);
@@ -110,6 +111,7 @@ function onShutdown(): void {
   if (addon.data.registeredPrefPaneID) {
     Zotero.PreferencePanes.unregister(addon.data.registeredPrefPaneID);
   }
+  addon.data.sidebar.destroy();
   addon.data.pinManager.destroy();
   addon.data.ztoolkit.unregisterAll();
   addon.data.alive = false;

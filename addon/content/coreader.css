@@ -1,3 +1,4 @@
+@import url("katex/katex.min.css");
 .cr-root {
   display: flex;
   flex-direction: column;
@@ -352,3 +353,57 @@
   width: 1px;
   overflow: hidden;
 }
+
+#cr-chat, #cr-chat body, #cr-window {
+  height: 100%;
+  margin: 0;
+  color-scheme: light dark;
+  background: Canvas;
+  color: CanvasText;
+}
+#cr-window .cr-root { min-height: 420px; }
+.cr-msg { flex-shrink: 0; min-width: 0; overflow-wrap: anywhere; }
+.cr-messages { min-height: 100px; }
+.cr-quick, .cr-msg-actions, .cr-composer-actions, .cr-msg-head, .cr-composer-actions > div {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+.cr-quick button { padding: 4px 9px; }
+.cr-generation { padding: 5px 9px; font-size: 12px; }
+.cr-generation summary { cursor: pointer; }
+.cr-generation > div {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+  gap: 8px;
+  margin: 8px 0;
+}
+.cr-generation label { min-width: 0; }
+.cr-generation :is(input, select) {
+  display: block;
+  width: 100%;
+  margin-top: 4px;
+  color: FieldText;
+  background: Field;
+  padding: 3px;
+  border: 1px solid #8887;
+  border-radius: 4px;
+}
+.cr-root select { min-width: 0; max-width: 100%; }
+.cr-root button:disabled { opacity: 0.5; cursor: default; }
+.cr-status, .cr-tool-item { overflow-wrap: anywhere; max-height: 140px; overflow: auto; }
+.cr-tool-item > div { white-space: pre-wrap; }
+.cr-math-block { display: block; }
+.cr-msg-body table { display: block; overflow-x: auto; border-collapse: collapse; }
+.cr-msg-body :is(th, td) { border: 1px solid #8886; padding: 4px 6px; }
+.cr-msg-head, .cr-context-bar, .cr-empty, .cr-tool-details summary {
+  color: var(--fill-secondary, color-mix(in srgb, CanvasText 74%, Canvas));
+}
+.cr-root :is(.cr-btn, .cr-mini-btn, .cr-toggle) {
+  flex: none;
+  white-space: nowrap;
+  writing-mode: horizontal-tb;
+}
+.cr-root .cr-session-select { flex: 1 1 82px; }
+.cr-root .cr-toolbar-row > select { flex: 1 1 125px; }
+.cr-root .cr-msg { width: 100%; }

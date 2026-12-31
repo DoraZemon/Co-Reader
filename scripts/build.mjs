@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
@@ -62,6 +63,12 @@ async function main() {
   fs.rmSync(buildDir, { recursive: true, force: true });
   copyAndReplace(path.join(rootDir, "addon"), stageDir);
 
+  const katex = path.join(rootDir, "node_modules/katex");
+  const mathDir = path.join(stageDir, "content/katex");
+  fs.cpSync(path.join(katex, "dist/fonts"), path.join(mathDir, "fonts"), { recursive: true });
+  fs.copyFileSync(path.join(katex, "dist/katex.min.css"), path.join(mathDir, "katex.min.css"));
+  fs.copyFileSync(path.join(katex, "LICENSE"), path.join(mathDir, "LICENSE"));
+
   // Rename locale files with addonRef prefix as expected by Zotero Fluent loader
   const localeDir = path.join(stageDir, "locale");
   if (fs.existsSync(localeDir)) {
@@ -108,11 +115,14 @@ async function main() {
 import os, sys, zipfile
 src, out = sys.argv[1], sys.argv[2]
 with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as zf:
-    for root, _, files in os.walk(src):
+    for root, dirs, files in os.walk(src):
+        dirs.sort()
         for f in sorted(files):
             full = os.path.join(root, f)
             rel = os.path.relpath(full, src)
-            zf.write(full, rel)
+            info = zipfile.ZipInfo(rel.replace(os.sep, "/"))
+            with open(full, "rb") as source:
+                zf.writestr(info, source.read(), compress_type=zipfile.ZIP_DEFLATED)
 `,
       stageDir,
       xpiPath,
@@ -120,6 +130,19 @@ with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as zf:
     { stdio: "inherit" },
   );
 
+  const bytes = fs.readFileSync(xpiPath);
+  const digest = algorithm => createHash(algorithm).update(bytes).digest("hex");
+  const manifest = JSON.parse(fs.readFileSync(path.join(stageDir, "manifest.json"), "utf8"));
+  const { id, strict_min_version, strict_max_version } = manifest.applications.zotero;
+  const update = {
+    version: manifest.version,
+    update_link: pkg.homepage + "/releases/download/v" + manifest.version + "/" + path.basename(xpiPath),
+    update_hash: "sha512:" + digest("sha512"),
+    applications: { zotero: { strict_min_version, strict_max_version } },
+  };
+  const metadata = { addons: { [id]: { updates: [update] } } };
+  fs.writeFileSync(path.join(buildDir, "update.json"), JSON.stringify(metadata, null, 2) + "\n");
+  fs.writeFileSync(path.join(buildDir, "SHA256SUMS.txt"), digest("sha256") + "  " + path.basename(xpiPath) + "\n");
   const stat = fs.statSync(xpiPath);
   console.log(`Built ${xpiPath} (${(stat.size / 1024).toFixed(1)} KB)`);
 }

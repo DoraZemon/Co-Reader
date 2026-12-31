@@ -1,3 +1,4 @@
+import { generationControls } from "./generation";
 import type {
   ChatSession,
   ChatTurn,
@@ -11,7 +12,7 @@ import {
   createEmptySession,
   createId,
 } from "../services/storage";
-import { saveTurnAsZoteroNote } from "../services/zoteroNote";
+import { saveTurnAsZoteroNote, sessionMarkdown } from "../services/zoteroNote";
 import {
   buildPdfToolDefinitions,
   runAgentTurn,
@@ -39,6 +40,7 @@ import {
   saveSettings,
 } from "../utils/prefs";
 import {
+  getMainWindow,
   createAbortController,
   createFileReader,
   escapeCssAttrValue,
@@ -55,11 +57,52 @@ export class CoReaderSidebarController {
   private storage: LocalDocumentStorage;
   private pinManager: PdfPinOverlayManager;
   private drafts = new Map<string, DraftState>();
-  private mountedContainers = new Map<string, HTMLElement>();
+  private mounts = new Map<HTMLElement, { key: string; item: Zotero.Item }>();
+  private windows = new Map<string, Window>();
+  private revisions = new WeakMap<HTMLElement, number>();
+
+  public unmount(container: HTMLElement) {
+    this.revisions.set(container, (this.revisions.get(container) ?? 0) + 1);
+    this.mounts.delete(container);
+  }
+
+  public destroy() {
+    for (const request of this.activeAbort.values()) request.abort();
+    for (const container of this.mounts.keys()) this.unmount(container);
+    for (const win of this.windows.values()) win.close();
+    this.windows.clear();
+  }
+
+  private detach(key: string, item: Zotero.Item, at?: { x: number; y: number }) {
+    const existing = this.windows.get(key);
+    if (existing && !existing.closed) return existing.focus();
+    const win: Window = getMainWindow().openDialog(
+      "chrome://" + config.addonRef + "/content/chat.xhtml", "_blank",
+      "chrome,dialog=no,resizable,width=510,height=760," +
+        (at ? "left=" + at.x + ",top=" + at.y : "centerscreen"),
+    );
+    if (!win) return;
+    this.windows.set(key, win);
+    const ready = () => {
+      const host = win.document.getElementById("cr-window") as HTMLElement | null;
+      if (!host) return;
+      win.document.title = "Co-Reader · " + (item.getField("title") || key);
+      this.ensureStylesheet(host, win.document);
+      this.mounts.set(host, { key, item });
+      win.addEventListener("unload", () => {
+        this.unmount(host);
+        if (this.windows.get(key) === win) this.windows.delete(key);
+        this.rerenderIfMounted(key);
+      }, { once: true });
+      this.rerenderIfMounted(key);
+    };
+    if (win.document.getElementById("cr-window")) ready();
+    else win.addEventListener("load", ready, { once: true });
+  }
   private activeAbort = new Map<string, AbortController>();
   private streamingText = new Map<string, string>();
   private statusByKey = new Map<string, string>();
-  private focusedMessageId: string | null = null;
+
 
   constructor(storage: LocalDocumentStorage, pinManager: PdfPinOverlayManager) {
     this.storage = storage;
@@ -94,35 +137,31 @@ export class CoReaderSidebarController {
     this.rerenderIfMounted(attachmentKey);
   }
 
-  public async focusMessageFromPin(pin: PinAnchor): Promise<void> {
-    const store = await this.storage.load(
-      this.findAttachmentKeyForSession(pin.sessionId) ?? "",
-    ).catch(() => null);
-    if (store && store.activeSessionId !== pin.sessionId) {
-      if (store.sessions.some((s) => s.id === pin.sessionId)) {
-        store.activeSessionId = pin.sessionId;
-        await this.storage.save(store);
+  public async focusMessageFromPin(pin: PinAnchor, key: string): Promise<void> {
+    const store = await this.storage.load(key);
+    if (!store.sessions.some(s => s.id === pin.sessionId)) return;
+    if (store.activeSessionId !== pin.sessionId) {
+      if (this.activeAbort.has(key)) {
+        this.statusByKey.set(key, "请先停止生成，再切换到其他对话。");
+        this.rerenderIfMounted(key);
+        return;
       }
+      store.activeSessionId = pin.sessionId;
+      await this.storage.save(store);
     }
-    this.focusedMessageId = pin.messageId;
-    for (const [key, container] of this.mountedContainers.entries()) {
-      await this.renderIntoContainer(container, key);
+    this.windows.get(key)?.focus();
+    for (const [container, binding] of this.mounts) {
+      if (binding.key !== key) continue;
+      await this.renderIntoContainer(container, key, binding.item);
       const target = container.querySelector<HTMLElement>(
         `[data-msg-id="${escapeCssAttrValue(pin.messageId)}"]`,
       );
       if (target) {
         target.scrollIntoView({ behavior: "smooth", block: "center" });
         target.classList.add("is-focused");
-        container.ownerDocument?.defaultView?.setTimeout(() => {
-          target.classList.remove("is-focused");
-        }, 2200);
+        container.ownerDocument?.defaultView?.setTimeout(() => target.classList.remove("is-focused"), 2200);
       }
     }
-  }
-
-  private findAttachmentKeyForSession(_sessionId: string): string | null {
-    const first = this.mountedContainers.keys().next();
-    return first.done ? null : first.value;
   }
 
   public async startManualPinPlacement(
@@ -241,9 +280,13 @@ export class CoReaderSidebarController {
     if (!doc) return;
     this.ensureStylesheet(container, doc);
 
+    this.unmount(container);
+    const rev = this.revisions.get(container);
     try {
-      const attachmentKey = await this.resolveAttachmentKey(item, tabType);
-      if (!attachmentKey) {
+      const attachment = await this.resolveAttachment(item, tabType);
+      if (this.revisions.get(container) !== rev) return;
+      const attachmentKey = attachment?.key;
+      if (!attachmentKey || !attachment) {
         container.replaceChildren();
         const empty = doc.createElementNS(
           "http://www.w3.org/1999/xhtml",
@@ -255,15 +298,18 @@ export class CoReaderSidebarController {
         return;
       }
 
-      this.mountedContainers.set(attachmentKey, container);
+      this.mounts.set(container, { key: attachmentKey, item: attachment });
       const store = await this.storage.load(attachmentKey);
-      const reader = getActiveReaderByAttachmentKey(attachmentKey, item);
+      if (this.revisions.get(container) !== rev) return;
+      const reader = getActiveReaderByAttachmentKey(attachmentKey, attachment);
       if (reader) {
         this.pinManager.setPins(attachmentKey, store.pins, reader);
         this.pinManager.attachObserver(reader, attachmentKey);
       }
-      await this.renderIntoContainer(container, attachmentKey, item);
+      await this.renderIntoContainer(container, attachmentKey, attachment);
     } catch (err) {
+      if (this.revisions.get(container) !== rev) return;
+      this.unmount(container);
       Zotero.logError(err as Error);
       container.replaceChildren();
       const errBox = doc.createElementNS(
@@ -281,10 +327,10 @@ export class CoReaderSidebarController {
     return safeGetZoteroItemByKey(attachmentKey);
   }
 
-  private async resolveAttachmentKey(
+  private async resolveAttachment(
     item: Zotero.Item,
     tabType?: string,
-  ): Promise<string | null> {
+  ): Promise<Zotero.Item | null> {
     if (!item) return null;
 
     // When rendered inside a PDF reader tab, prefer the exact attachment opened in that tab
@@ -299,25 +345,32 @@ export class CoReaderSidebarController {
             rItem.parentItemID === item.id ||
             (item.parentItemID && rItem.parentItemID === item.parentItemID))
         ) {
-          return rItem.key;
+          return rItem;
         }
       }
     }
 
     if (item.isPDFAttachment?.() || item.isAttachment?.()) {
-      return item.key;
+      return item;
     }
     if (typeof item.getBestAttachment === "function") {
       const best = await item.getBestAttachment();
-      if (best) return best.key;
+      if (best) return best;
     }
-    return item.key;
+    return item;
+  }
+
+  private refreshAll() {
+    for (const key of new Set(Array.from(this.mounts.values(), entry => entry.key))) {
+      this.rerenderIfMounted(key);
+    }
   }
 
   private rerenderIfMounted(attachmentKey: string): void {
-    const container = this.mountedContainers.get(attachmentKey);
-    if (container && container.isConnected) {
-      void this.renderIntoContainer(container, attachmentKey);
+    for (const [container, binding] of this.mounts) {
+      if (binding.key === attachmentKey && container.isConnected) {
+        void this.renderIntoContainer(container, attachmentKey, binding.item);
+      }
     }
   }
 
@@ -327,22 +380,37 @@ export class CoReaderSidebarController {
     sourceItem?: Zotero.Item,
   ): Promise<void> {
     const doc = container.ownerDocument;
-    if (!doc) return;
+    const binding = this.mounts.get(container);
+    if (!doc || !binding || binding.key !== attachmentKey) return;
     const htmlEl = <K extends keyof HTMLElementTagNameMap>(tag: K) =>
       doc.createElementNS("http://www.w3.org/1999/xhtml", tag) as HTMLElementTagNameMap[K];
 
     const store = await this.storage.load(attachmentKey);
     const session = this.getActiveSession(store);
+    if (this.mounts.get(container) !== binding) return;
+    const floating = this.windows.get(attachmentKey);
+    const detached = container.id === "cr-window";
+    if (!detached && floating && !floating.closed) {
+      const bring = htmlEl("button");
+      bring.className = "cr-btn";
+      bring.textContent = "显示独立窗口";
+      bring.onclick = () => floating.focus();
+      const dock = htmlEl("button");
+      dock.className = "cr-btn";
+      dock.textContent = "收回侧栏";
+      dock.onclick = () => floating.close();
+      container.replaceChildren(bring, dock);
+      return;
+    }
     const settings = loadSettings();
     const draft = this.getDraft(attachmentKey);
     const reader =
-      getActiveReaderByAttachmentKey(attachmentKey, sourceItem) ??
-      getSelectedTabReader();
+      getActiveReaderByAttachmentKey(attachmentKey, sourceItem);
     const isGenerating = this.activeAbort.has(attachmentKey);
     const liveStream = this.streamingText.get(attachmentKey) ?? "";
 
     const tools = buildPdfToolDefinitions({
-      allowPdfRead: settings.allowPdfRead,
+      allowPdfRead: Boolean(reader && settings.allowPdfRead),
       allowPdfScreenshot: settings.allowPdfScreenshot,
     });
     const estimate = estimateSessionContext({
@@ -397,6 +465,11 @@ export class CoReaderSidebarController {
     clearBtn.textContent = "清空";
     clearBtn.title = "清空当前会话消息";
     clearBtn.addEventListener("click", async () => {
+      if (!doc.defaultView?.confirm("清空本对话的消息、摘要和大头针？此操作无法撤销。")) return;
+      this.pinManager.cancelManualPinPlacement();
+      store.pins = store.pins.filter(pin => pin.sessionId !== session.id);
+      this.pinManager.setPins(attachmentKey, store.pins, reader);
+      session.usageStats = createEmptySession(attachmentKey).usageStats;
       session.turns = [];
       session.summary = "";
       session.summarizedTurnCount = 0;
@@ -405,7 +478,39 @@ export class CoReaderSidebarController {
       this.rerenderIfMounted(attachmentKey);
     });
 
-    header.append(sessSelect, newBtn, clearBtn);
+    const pop = htmlEl("button");
+    pop.className = "cr-btn";
+    pop.textContent = detached ? "收回侧栏" : "独立窗口";
+    if (!detached) {
+      pop.title = "点击打开独立窗口，或拖动此按钮到论文旁边松开";
+      let start: { x: number; y: number } | undefined;
+      pop.onpointerdown = (raw) => {
+        const event = raw as PointerEvent;
+        if (event.button !== 0) return;
+        pop.setPointerCapture(event.pointerId);
+        start = { x: event.screenX, y: event.screenY };
+      };
+      pop.onpointercancel = () => { start = undefined; };
+      pop.onpointerup = (raw) => {
+        const event = raw as PointerEvent;
+        const origin = start;
+        start = undefined;
+        if (!origin || Math.hypot(event.screenX - origin.x, event.screenY - origin.y) < 8) return;
+        const screen = doc.defaultView!.screen as Screen & { availLeft?: number; availTop?: number };
+        const left = screen.availLeft ?? 0;
+        const top = screen.availTop ?? 0;
+        this.detach(attachmentKey, binding.item, {
+          x: Math.round(Math.max(left, Math.min(event.screenX - 50, left + screen.availWidth - 510))),
+          y: Math.round(Math.max(top, Math.min(event.screenY - 20, top + screen.availHeight - 760))),
+        });
+      };
+    }
+    pop.onclick = () => {
+      if (detached) doc.defaultView?.close();
+      else this.detach(attachmentKey, binding.item);
+    };
+    sessSelect.disabled = newBtn.disabled = clearBtn.disabled = isGenerating;
+    header.append(sessSelect, newBtn, pop, clearBtn);
     root.appendChild(header);
 
     // 2. Toolbar row: Model select + PDF read / screenshot toggles
@@ -422,15 +527,20 @@ export class CoReaderSidebarController {
       opt.textContent = "未配置 API（请打开设置）";
       modelSelect.appendChild(opt);
     } else {
-      for (const m of profile.models) {
-        const opt = htmlEl("option");
-        opt.value = m;
-        opt.textContent = `${profile.name}: ${m}`;
-        opt.selected = m === model;
-        modelSelect.appendChild(opt);
+      for (const provider of settings.profiles) {
+        for (const m of provider.models) {
+          const opt = htmlEl("option");
+          opt.value = JSON.stringify([provider.id, m]);
+          opt.textContent = `${provider.name}: ${m}`;
+          opt.selected = provider.id === profile.id && m === model;
+          modelSelect.appendChild(opt);
+        }
       }
+      modelSelect.disabled = isGenerating;
       modelSelect.addEventListener("change", () => {
-        saveSettings({ activeModel: modelSelect.value });
+        const [activeProfileId, activeModel] = JSON.parse(modelSelect.value);
+        saveSettings({ activeProfileId, activeModel });
+        this.refreshAll();
       });
     }
 
@@ -444,9 +554,10 @@ export class CoReaderSidebarController {
       const cb = htmlEl("input");
       cb.type = "checkbox";
       cb.checked = checked;
+      cb.disabled = isGenerating;
       cb.addEventListener("change", () => {
         onChange(cb.checked);
-        this.rerenderIfMounted(attachmentKey);
+        this.refreshAll();
       });
       const txt = htmlEl("span");
       txt.textContent = label;
@@ -478,7 +589,7 @@ export class CoReaderSidebarController {
     const budgetSelect = htmlEl("select");
     budgetSelect.className = "cr-budget-select";
     budgetSelect.title = "调整当前会话上下文上限";
-    for (const val of [16000, 32000, 64000, 128000]) {
+    for (const val of Array.from(new Set([16000, 32000, 64000, 128000, 256000, session.contextBudget])).sort((a,b) => a-b)) {
       const opt = htmlEl("option");
       opt.value = String(val);
       opt.textContent = `${val / 1000}K`;
@@ -492,7 +603,7 @@ export class CoReaderSidebarController {
     });
 
     ctxBar.append(ctxInfo, budgetSelect);
-    root.appendChild(ctxBar);
+    root.append(ctxBar, generationControls(doc, session, isGenerating, () => this.storage.save(store)));
 
     // 4. Messages list
     const msgList = htmlEl("div");
@@ -523,9 +634,9 @@ export class CoReaderSidebarController {
           }),
         );
       }
-      if (isGenerating && liveStream) {
+      if (isGenerating) {
         const streamingCard = htmlEl("div");
-        streamingCard.className = "cr-msg is-assistant";
+        streamingCard.className = "cr-msg is-assistant cr-stream";
         const body = htmlEl("div");
         body.className = "cr-msg-body";
         setHtmlContent(body, renderMarkdownWithMath(liveStream), liveStream);
@@ -538,7 +649,7 @@ export class CoReaderSidebarController {
 
     // 5. Status bar
     const statusText = this.statusByKey.get(attachmentKey) ?? "";
-    if (statusText) {
+    if (statusText || isGenerating) {
       const statusEl = htmlEl("div");
       statusEl.className = "cr-status";
       statusEl.textContent = statusText;
@@ -599,6 +710,18 @@ export class CoReaderSidebarController {
       composer.appendChild(imgList);
     }
 
+    const send = () => {
+      const current = loadSettings();
+      const active = getActiveProfileAndModel();
+      if (active.profile?.id !== profile?.id || active.profile?.baseUrl !== profile?.baseUrl ||
+          active.model !== model || current.allowPdfRead !== settings.allowPdfRead ||
+          current.allowPdfScreenshot !== settings.allowPdfScreenshot) {
+        this.statusByKey.set(attachmentKey, "设置已变更，请核对模型和权限后再次发送。");
+        this.rerenderIfMounted(attachmentKey);
+        return;
+      }
+      void this.handleSend(attachmentKey, sourceItem);
+    };
     const textarea = htmlEl("textarea");
     textarea.className = "cr-textarea";
     textarea.placeholder =
@@ -611,7 +734,7 @@ export class CoReaderSidebarController {
       const ev = rawEv as KeyboardEvent;
       if ((ev.ctrlKey || ev.metaKey) && ev.key === "Enter") {
         ev.preventDefault();
-        void this.handleSend(attachmentKey, sourceItem);
+        send();
       }
     });
     textarea.addEventListener("paste", (ev: ClipboardEvent) => {
@@ -637,7 +760,36 @@ export class CoReaderSidebarController {
         }
       }
     });
-    composer.appendChild(textarea);
+    const quick = htmlEl("div");
+    quick.className = "cr-quick";
+    for (const [name, prompt] of [
+      ["翻译", "请逐段翻译所引原文为中文，保留术语原文和公式。"],
+      ["解读", "请解释所引内容的概念、假设和推导，用一个例子说明。"],
+      ["精读", "请核对论文，按研究问题、方法、关键结果、局限总结，并标注证据页码。"],
+      ["审稿", "请核对实验设计、基线与消融，区分已验证的结论和推测，标注页码。"],
+    ]) {
+      const button = htmlEl("button");
+      button.className = "cr-mini-btn";
+      button.textContent = name;
+      button.title = prompt;
+      button.onclick = () => {
+        draft.text = textarea.value = [textarea.value, prompt].filter(Boolean).join("\n");
+        textarea.focus();
+      };
+      quick.appendChild(button);
+    }
+    if (session.turns.length) {
+      const exportBtn = htmlEl("button");
+      exportBtn.className = "cr-mini-btn";
+      exportBtn.textContent = "复制对话 MD";
+      exportBtn.title = "复制整个对话为 Markdown，附原文页码链接，不含图片和工具日志";
+      exportBtn.onclick = () => {
+        Zotero.Utilities.Internal.copyTextToClipboard(sessionMarkdown(session, binding.item));
+        exportBtn.textContent = "已复制";
+      };
+      quick.appendChild(exportBtn);
+    }
+    composer.append(quick, textarea);
 
     const actions = htmlEl("div");
     actions.className = "cr-composer-actions";
@@ -652,8 +804,7 @@ export class CoReaderSidebarController {
     snipBtn.disabled = !reader;
     snipBtn.addEventListener("click", () => {
       const liveReader =
-        getActiveReaderByAttachmentKey(attachmentKey, sourceItem) ??
-        getSelectedTabReader();
+        getActiveReaderByAttachmentKey(attachmentKey, sourceItem);
       if (!liveReader) {
         this.statusByKey.set(attachmentKey, "请先在阅读器标签页中打开 PDF。");
         this.rerenderIfMounted(attachmentKey);
@@ -674,8 +825,7 @@ export class CoReaderSidebarController {
     fullPageBtn.disabled = !reader;
     fullPageBtn.addEventListener("click", async () => {
       const liveReader =
-        getActiveReaderByAttachmentKey(attachmentKey, sourceItem) ??
-        getSelectedTabReader();
+        getActiveReaderByAttachmentKey(attachmentKey, sourceItem);
       if (!liveReader) {
         this.statusByKey.set(attachmentKey, "请先在阅读器标签页中打开 PDF。");
         this.rerenderIfMounted(attachmentKey);
@@ -704,8 +854,7 @@ export class CoReaderSidebarController {
     pinBtn.disabled = !reader;
     pinBtn.addEventListener("click", () => {
       const liveReader =
-        getActiveReaderByAttachmentKey(attachmentKey, sourceItem) ??
-        getSelectedTabReader();
+        getActiveReaderByAttachmentKey(attachmentKey, sourceItem);
       if (!liveReader) {
         this.statusByKey.set(attachmentKey, "请先在阅读器标签页中打开 PDF。");
         this.rerenderIfMounted(attachmentKey);
@@ -723,7 +872,7 @@ export class CoReaderSidebarController {
       if (isGenerating) {
         this.activeAbort.get(attachmentKey)?.abort();
       } else {
-        void this.handleSend(attachmentKey, sourceItem);
+        send();
       }
     });
 
@@ -733,10 +882,7 @@ export class CoReaderSidebarController {
 
     container.appendChild(root);
 
-    // Scroll to bottom when not focusing a specific pin target
-    if (!this.focusedMessageId) {
-      msgList.scrollTop = msgList.scrollHeight;
-    }
+    msgList.scrollTop = msgList.scrollHeight;
   }
 
   private buildTurnElement(params: {
@@ -778,6 +924,14 @@ export class CoReaderSidebarController {
       actWrap.appendChild(pinBtn);
     }
 
+    const copy = htmlEl("button");
+    copy.className = "cr-mini-btn";
+    copy.textContent = "复制";
+    copy.onclick = () => {
+      Zotero.Utilities.Internal.copyTextToClipboard(turn.content);
+      copy.textContent = "已复制";
+    };
+    actWrap.appendChild(copy);
     if (turn.role === "assistant") {
       const saveNoteBtn = htmlEl("button");
       saveNoteBtn.className = "cr-mini-btn";
@@ -874,6 +1028,9 @@ export class CoReaderSidebarController {
         const item = htmlEl("div");
         item.className = "cr-tool-item";
         item.textContent = `${tc.name}${tc.pageNumber ? ` [P.${tc.pageNumber}]` : ""}: ${tc.argumentsJson}`;
+        const excerpt = htmlEl("div");
+        excerpt.textContent = tc.resultText;
+        item.appendChild(excerpt);
         if (tc.imageDataUrl) {
           const img = htmlEl("img");
           img.src = tc.imageDataUrl;
@@ -930,9 +1087,9 @@ export class CoReaderSidebarController {
     const store = await this.storage.load(attachmentKey);
     const session = this.getActiveSession(store);
     const reader =
-      getActiveReaderByAttachmentKey(attachmentKey, sourceItem) ??
-      getSelectedTabReader();
+      getActiveReaderByAttachmentKey(attachmentKey, sourceItem);
 
+    if (this.activeAbort.has(attachmentKey)) return;
     const userTurn: ChatTurn = {
       id: createId("msg"),
       role: "user",
@@ -973,16 +1130,15 @@ export class CoReaderSidebarController {
     draft.text = "";
     draft.quotes = [];
     draft.images = [];
-    await this.storage.save(store);
-
     const abortController = createAbortController();
     this.activeAbort.set(attachmentKey, abortController);
     this.streamingText.set(attachmentKey, "");
     this.statusByKey.set(attachmentKey, "正在思考...");
-    this.focusedMessageId = null;
+
     this.rerenderIfMounted(attachmentKey);
 
     try {
+      await this.storage.save(store);
       const attachmentItem =
         sourceItem ?? this.safeGetItemByKey(attachmentKey);
       const documentMeta = attachmentItem
@@ -991,10 +1147,12 @@ export class CoReaderSidebarController {
 
       const pdfRuntime = createPdfToolRuntime({
         reader,
+        signal: abortController.signal,
         allowPdfRead: Boolean(reader && settings.allowPdfRead),
         allowPdfScreenshot: Boolean(reader && settings.allowPdfScreenshot),
       });
 
+      let framePending = false;
       const result = await runAgentTurn({
         profile,
         model,
@@ -1005,11 +1163,30 @@ export class CoReaderSidebarController {
         signal: abortController.signal,
         onStatusChange: (status) => {
           this.statusByKey.set(attachmentKey, status);
-          this.rerenderIfMounted(attachmentKey);
+          for (const [host, entry] of this.mounts) {
+            if (entry.key !== attachmentKey) continue;
+            const label = host.querySelector(".cr-status");
+            if (label) label.textContent = status;
+          }
         },
         onTextDelta: (acc) => {
           this.streamingText.set(attachmentKey, acc);
-          this.rerenderIfMounted(attachmentKey);
+          if (framePending) return;
+          framePending = true;
+          getMainWindow().requestAnimationFrame(() => {
+            framePending = false;
+            if (this.activeAbort.get(attachmentKey) !== abortController) return;
+            const text = this.streamingText.get(attachmentKey) ?? "";
+            for (const [host, entry] of this.mounts) {
+              if (entry.key !== attachmentKey) continue;
+              const body = host.querySelector<HTMLElement>(".cr-stream .cr-msg-body");
+              const list = host.querySelector<HTMLElement>(".cr-messages");
+              if (!body || !list) continue;
+              const follow = list.scrollHeight - list.clientHeight - list.scrollTop < 50;
+              setHtmlContent(body, renderMarkdownWithMath(text), text);
+              if (follow) list.scrollTop = list.scrollHeight;
+            }
+          });
         },
       });
 
@@ -1040,7 +1217,7 @@ export class CoReaderSidebarController {
     } catch (err) {
       this.statusByKey.set(
         attachmentKey,
-        `生成失败: ${err instanceof Error ? err.message : String(err)}`,
+        abortController.signal.aborted ? "已停止生成" : `生成失败: ${err instanceof Error ? err.message : String(err)}`,
       );
     } finally {
       this.activeAbort.delete(attachmentKey);

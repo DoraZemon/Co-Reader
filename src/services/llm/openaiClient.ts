@@ -1,5 +1,6 @@
 import type {
   ApiProfile,
+  GenerationOptions,
   OpenAIChatMessage,
   OpenAIToolDefinition,
   RequestUsage,
@@ -7,6 +8,7 @@ import type {
 import { createTextDecoder, getFetch } from "../../utils/runtime";
 
 export interface StreamCompletionResult {
+  reasoning?: string;
   content: string;
   toolCalls: Array<{
     id: string;
@@ -22,6 +24,7 @@ export interface StreamCompletionOptions {
   model: string;
   messages: OpenAIChatMessage[];
   tools?: OpenAIToolDefinition[];
+  generation?: GenerationOptions;
   temperature?: number;
   signal?: AbortSignal;
   onTextDelta?: (delta: string) => void;
@@ -95,9 +98,14 @@ export async function streamChatCompletion(
   const body: Record<string, unknown> = {
     model,
     messages,
-    stream: true,
-    stream_options: { include_usage: true },
+    stream: options.generation?.mode !== "json",
   };
+  const generation = options.generation;
+  if (!generation?.mode) body.stream_options = { include_usage: true };
+  if (generation?.effort) body.reasoning_effort = generation.effort;
+  if (generation?.limit) {
+    body[generation.limitField === "max_tokens" ? "max_tokens" : "max_completion_tokens"] = generation.limit;
+  }
   if (temperature !== undefined) {
     body.temperature = temperature;
   }
@@ -130,8 +138,9 @@ export async function streamChatCompletion(
 
   // Fallback if provider ignores stream:true and returns plain JSON
   const contentType = response.headers.get("content-type") || "";
-  if (contentType.includes("application/json")) {
+  if (!body.stream || contentType.includes("application/json")) {
     const data: any = await response.json();
+    if (data?.error) throw new Error(data.error.message || "API 返回错误");
     const choice = data?.choices?.[0];
     const text = choice?.message?.content ?? "";
     if (text && onTextDelta) {
@@ -142,7 +151,9 @@ export async function streamChatCompletion(
       name: tc.function?.name || "",
       argumentsJson: tc.function?.arguments || "{}",
     }));
+    if (!text.trim() && !toolCalls.length) throw new Error("没有收到回答，请检查模型和输出上限");
     return {
+      reasoning: choice?.message?.reasoning_content,
       content: text,
       toolCalls,
       finishReason: choice?.finish_reason ?? null,
@@ -157,6 +168,8 @@ export async function streamChatCompletion(
   const reader = response.body.getReader() as ReadableStreamDefaultReader<Uint8Array>;
   const decoder = createTextDecoder();
 
+  let reasoning = "";
+  let finished = false;
   let buffer = "";
   let content = "";
   let finishReason: string | null = null;
@@ -171,7 +184,7 @@ export async function streamChatCompletion(
     const trimmed = line.trim();
     if (!trimmed || !trimmed.startsWith("data:")) return;
     const payload = trimmed.slice(5).trim();
-    if (payload === "[DONE]") return;
+    if (payload === "[DONE]") { finished = true; return; }
 
     let parsed: any;
     try {
@@ -180,6 +193,7 @@ export async function streamChatCompletion(
       return;
     }
 
+    if (parsed?.error) throw new Error(parsed.error.message || "流式 API 返回错误");
     if (parsed.usage) {
       usage = extractUsage(parsed.usage) ?? usage;
     }
@@ -192,6 +206,7 @@ export async function streamChatCompletion(
 
     const delta = choice.delta;
     if (!delta) return;
+    if (typeof delta.reasoning_content === "string") reasoning += delta.reasoning_content;
 
     if (typeof delta.content === "string" && delta.content.length > 0) {
       content += delta.content;
@@ -216,25 +231,30 @@ export async function streamChatCompletion(
     }
   };
 
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    buffer += decoder.decode(value, { stream: true });
-    const lines = buffer.split(/\r?\n/);
-    buffer = lines.pop() ?? "";
-    for (const line of lines) {
-      processLine(line);
+  try {
+    while (!finished) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const lines = buffer.split(/\r?\n/);
+      buffer = lines.pop() ?? "";
+      for (const line of lines) {
+        processLine(line);
+        if (finished) break;
+      }
     }
+    if (!finished && buffer.trim()) processLine(buffer);
+  } finally {
+    void reader.cancel().catch(() => {});
   }
-  if (buffer.trim()) {
-    processLine(buffer);
-  }
+  if (!content.trim() && !toolCallsMap.size) throw new Error("没有收到回答，请检查流式模式和输出上限");
 
   const toolCalls = Array.from(toolCallsMap.entries())
     .sort((a, b) => a[0] - b[0])
     .map(([, tc]) => tc);
 
   return {
+    reasoning: reasoning || undefined,
     content,
     toolCalls,
     finishReason,
@@ -331,7 +351,7 @@ export async function testProfileConnection(
       profile,
       model,
       messages: [{ role: "user", content: "Reply with OK." }],
-      temperature: 0,
+
     });
     const elapsed = Date.now() - start;
     return {

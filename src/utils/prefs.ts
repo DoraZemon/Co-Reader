@@ -55,7 +55,7 @@ export function loadSettings(): PluginSettings {
   return {
     profiles,
     activeProfileId: activeProfile?.id ?? "",
-    activeModel,
+    activeModel: activeProfile?.models.includes(activeModel) ? activeModel : activeProfile?.models[0] ?? "",
     defaultContextBudget: Math.max(
       4000,
       Number(getRawPref<number>("defaultContextBudget", 32000)) || 32000,

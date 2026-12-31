@@ -54,6 +54,8 @@ export function createEmptyDocumentStore(
  * Zotero's synced database.
  */
 export class LocalDocumentStorage {
+  private loading = new Map<string, Promise<DocumentStoreData>>();
+  private writes = new Map<string, Promise<void>>();
   private cache = new Map<string, DocumentStoreData>();
 
   private getStorageDirPath(): string | null {
@@ -83,6 +85,15 @@ export class LocalDocumentStorage {
       return cached;
     }
 
+    const pending = this.loading.get(attachmentKey);
+    if (pending) return pending;
+    const read = this.read(attachmentKey);
+    this.loading.set(attachmentKey, read);
+    try { return await read; }
+    finally { this.loading.delete(attachmentKey); }
+  }
+
+  private async read(attachmentKey: string): Promise<DocumentStoreData> {
     const defaultBudget = loadSettings().defaultContextBudget;
     const ioUtils = getIOUtils();
     const filePath = this.getDocFilePath(attachmentKey);
@@ -97,12 +108,14 @@ export class LocalDocumentStorage {
             if (!parsed.sessions.some((s) => s.id === parsed.activeSessionId)) {
               parsed.activeSessionId = parsed.sessions[0].id;
             }
+            if (parsed.attachmentKey !== attachmentKey) throw new Error("文献标识不匹配");
             this.cache.set(attachmentKey, parsed);
             return parsed;
           }
+          throw new Error("会话格式无效");
         }
       } catch (err) {
-        Zotero.logError(err as Error);
+        throw new Error("无法读取本地记录，已保留原文件。" + String(err));
       }
     }
 
@@ -116,11 +129,15 @@ export class LocalDocumentStorage {
     const ioUtils = getIOUtils();
     const filePath = this.getDocFilePath(data.attachmentKey);
     if (!ioUtils || !filePath) return;
-    await this.ensureDir();
-    const json = JSON.stringify(data, null, 2);
-    await ioUtils.writeUTF8(filePath, json, {
-      tmpPath: `${filePath}.tmp`,
+    const json = JSON.stringify(data);
+    const previous = this.writes.get(filePath);
+    const write = (previous ?? Promise.resolve()).catch(() => {}).then(async () => {
+      await this.ensureDir();
+      await ioUtils.writeUTF8(filePath, json, { tmpPath: filePath + ".tmp" });
     });
+    this.writes.set(filePath, write);
+    try { await write; }
+    finally { if (this.writes.get(filePath) === write) this.writes.delete(filePath); }
   }
 
   clearCache(attachmentKey?: string): void {

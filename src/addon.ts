@@ -3,7 +3,7 @@ import hooks from "./hooks";
 import { createZToolkit } from "./utils/ztoolkit";
 import { LocalDocumentStorage } from "./services/storage";
 import { PdfPinOverlayManager } from "./reader/pinOverlay";
-import { safeGetZoteroItem } from "./reader/pdfBridge";
+
 import { CoReaderSidebarController } from "./ui/sidebar";
 
 class Addon {
@@ -26,20 +26,8 @@ class Addon {
     let sidebar!: CoReaderSidebarController;
 
     const pinManager = new PdfPinOverlayManager({
-      onPinDoubleClick: (pin) => {
-        void sidebar.focusMessageFromPin(pin);
-      },
-      onPinRemove: (pin) => {
-        // Resolve attachmentKey from active readers or mounted sidebars
-        const readers = (Zotero.Reader as any)?._readers ?? [];
-        for (const r of readers) {
-          const item = safeGetZoteroItem(r?.itemID);
-          if (item && item.key) {
-            void sidebar.removePin(item.key, pin);
-            break;
-          }
-        }
-      },
+      onPinDoubleClick: (pin, key) => void sidebar.focusMessageFromPin(pin, key),
+      onPinRemove: (pin, key) => void sidebar.removePin(key, pin),
     });
 
     sidebar = new CoReaderSidebarController(storage, pinManager);

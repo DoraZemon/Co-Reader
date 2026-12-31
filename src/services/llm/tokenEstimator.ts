@@ -49,11 +49,7 @@ export function estimateTurnTokens(turn: ChatTurn): number {
       total +=
         16 +
         estimateTextTokens(tc.name) +
-        estimateTextTokens(tc.argumentsJson) +
-        estimateTextTokens(tc.resultText);
-      if (tc.imageDataUrl) {
-        total += TOKENS_PER_IMAGE;
-      }
+        estimateTextTokens(tc.argumentsJson); // History sends only a brief log.
     }
   }
   return total;

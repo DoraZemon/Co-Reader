@@ -193,6 +193,11 @@ export function renderProfileManagerWindow(win: Window): void {
       createDraftFromPreset(preset);
       return;
     }
+    if (draft.baseUrl !== preset.baseUrl) {
+      draft.apiKey = "";
+      revealKey = false;
+      draft.models = [...preset.defaultModels];
+    }
     draft.presetId = preset.id;
     draft.baseUrl = preset.baseUrl;
     if (!draft.name.trim() || PROVIDER_PRESETS.some((p) => p.name === draft?.name)) {
@@ -303,6 +308,7 @@ export function renderProfileManagerWindow(win: Window): void {
   };
 
   const deleteProfile = (profile: ApiProfile) => {
+    if (!win.confirm("删除配置「" + profile.name + "」？")) return;
     settings = loadSettings();
     const nextProfiles = settings.profiles.filter((p) => p.id !== profile.id);
     const nextActiveId =

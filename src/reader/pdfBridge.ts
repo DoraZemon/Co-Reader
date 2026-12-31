@@ -177,45 +177,13 @@ export function getActiveReaderByAttachmentKey(
   try {
     const readers = (Zotero.Reader as any)?._readers ?? [];
 
-    // 1. Exact match by attachmentKey or raw reader.itemID
-    for (const reader of readers) {
+    // A detached chat must never read a sibling PDF or another selected tab.
+    for (const reader of [getSelectedTabReader(), ...readers]) {
       if (!reader) continue;
-      if (String(reader.itemID ?? "") === attachmentKey) {
-        return reader;
-      }
       const item = safeGetZoteroItem(reader.itemID);
-      if (item && item.key === attachmentKey) {
+      if (item?.key === attachmentKey && (!sourceItem || item.libraryID === sourceItem.libraryID)) {
         return reader;
       }
-    }
-
-    // 2. Sibling/parent match (e.g., paper has original PDF + translated PDF)
-    const refItem = sourceItem ?? safeGetZoteroItemByKey(attachmentKey);
-    const targetParentID = refItem
-      ? (refItem.parentItemID || refItem.id)
-      : null;
-
-    const selectedReader = getSelectedTabReader();
-    if (selectedReader && targetParentID) {
-      const sItem = safeGetZoteroItem(selectedReader.itemID);
-      if (sItem && (sItem.id === targetParentID || sItem.parentItemID === targetParentID)) {
-        return selectedReader;
-      }
-    }
-
-    if (targetParentID) {
-      for (const reader of readers) {
-        if (!reader) continue;
-        const item = safeGetZoteroItem(reader.itemID);
-        if (item && (item.id === targetParentID || item.parentItemID === targetParentID)) {
-          return reader;
-        }
-      }
-    }
-
-    // 3. Fallback: if the currently focused tab is a PDF reader (including virtual/translated views)
-    if (selectedReader) {
-      return selectedReader;
     }
   } catch {
     // ignore
@@ -456,6 +424,7 @@ export async function captureCurrentPageAttachment(
  */
 export function createPdfToolRuntime(params: {
   reader: any;
+  signal?: AbortSignal;
   allowPdfRead: boolean;
   allowPdfScreenshot: boolean;
 }): PdfToolRuntime {
@@ -500,6 +469,7 @@ export function createPdfToolRuntime(params: {
       const total = Number(app.pdfDocument.numPages || 0);
       const pages: Array<{ pageNumber: number; text: string }> = [];
       for (let p = 1; p <= total; p++) {
+        if (params.signal?.aborted) throw new Error("已停止搜索");
         const text = await getPageFullText(p);
         pages.push({ pageNumber: p, text });
       }

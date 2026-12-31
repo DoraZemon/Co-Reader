@@ -235,6 +235,8 @@ export async function runAgentTurn(
     onToolRecord,
   } = params;
 
+  const generation = { ...session.generation };
+  const toolLimit = Math.max(1, Math.min(48, Math.floor(generation.toolLimit || MAX_TOOL_CALLS_PER_TURN)));
   const tools = buildPdfToolDefinitions(pdfRuntime);
   const toolDefTokens = estimateToolDefsTokens(tools);
   let didSummarize = false;
@@ -256,7 +258,7 @@ export async function runAgentTurn(
         profile,
         model,
         messages: summaryMessages,
-        temperature: 0.2,
+        generation: { mode: generation.mode },
         signal,
       });
       if (summaryRes.content.trim()) {
@@ -289,7 +291,7 @@ export async function runAgentTurn(
     }
 
     const allowToolsThisRound =
-      tools.length > 0 && toolCallsUsed < MAX_TOOL_CALLS_PER_TURN;
+      tools.length > 0 && toolCallsUsed < toolLimit;
 
     onStatusChange?.(
       requestCount === 0 ? "正在思考..." : "正在结合查阅内容继续分析...",
@@ -301,6 +303,8 @@ export async function runAgentTurn(
       profile,
       model,
       messages,
+      generation,
+      temperature: generation.temperature,
       tools: allowToolsThisRound ? tools : undefined,
       signal,
       onTextDelta: (delta) => {
@@ -309,6 +313,7 @@ export async function runAgentTurn(
       },
     });
 
+    if (signal?.aborted) throw new Error("已停止生成");
     if (res.usage) {
       usageReportedCount++;
       aggregatedUsage = mergeUsage(aggregatedUsage, res.usage);
@@ -316,6 +321,7 @@ export async function runAgentTurn(
 
     if (!res.toolCalls.length || !allowToolsThisRound) {
       finalText = res.content;
+      if (res.finishReason === "length") finalText += "\n\n> 输出达到上限，可提高上限或发送「继续」。";
       onTextDelta?.(finalText);
       break;
     }
@@ -324,6 +330,7 @@ export async function runAgentTurn(
     messages.push({
       role: "assistant",
       content: res.content || null,
+      ...(res.reasoning ? { reasoning_content: res.reasoning } : {}),
       tool_calls: res.toolCalls.map((tc) => ({
         id: tc.id,
         type: "function",
@@ -337,7 +344,8 @@ export async function runAgentTurn(
     const pendingVisionImages: Array<{ label: string; dataUrl: string }> = [];
 
     for (const tc of res.toolCalls) {
-      if (toolCallsUsed >= MAX_TOOL_CALLS_PER_TURN) {
+      if (signal?.aborted) throw new Error("已停止生成");
+      if (toolCallsUsed >= toolLimit) {
         messages.push({
           role: "tool",
           tool_call_id: tc.id,
@@ -350,7 +358,7 @@ export async function runAgentTurn(
       toolCallsUsed++;
       let parsedArgs: any = {};
       try {
-        parsedArgs = tc.argumentsJson ? JSON.parse(tc.argumentsJson) : {};
+        parsedArgs = tc.argumentsJson ? (JSON.parse(tc.argumentsJson) ?? {}) : {};
       } catch {
         parsedArgs = {};
       }
@@ -458,7 +466,7 @@ export async function runAgentTurn(
       });
     }
 
-    if (toolCallsUsed >= MAX_TOOL_CALLS_PER_TURN) {
+    if (toolCallsUsed >= toolLimit) {
       messages.push({
         role: "user",
         content: "已达到本轮最大翻页/查阅次数，请立即基于目前掌握的内容给出完整回答。",

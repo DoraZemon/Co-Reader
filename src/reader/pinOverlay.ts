@@ -73,8 +73,8 @@ const PIN_OVERLAY_CSS = `
 `;
 
 export interface PinOverlayCallbacks {
-  onPinDoubleClick: (pin: PinAnchor) => void;
-  onPinRemove?: (pin: PinAnchor) => void;
+  onPinDoubleClick: (pin: PinAnchor, key: string) => void;
+  onPinRemove?: (pin: PinAnchor, key: string) => void;
 }
 
 export function ensureReaderOverlayStyle(doc: Document): void {
@@ -190,13 +190,13 @@ export class PdfPinOverlayManager {
         badge.addEventListener("dblclick", (ev) => {
           ev.preventDefault();
           ev.stopPropagation();
-          this.callbacks.onPinDoubleClick(pin);
+          this.callbacks.onPinDoubleClick(pin, attachmentKey);
         });
 
         badge.addEventListener("contextmenu", (ev) => {
           ev.preventDefault();
           ev.stopPropagation();
-          this.callbacks.onPinRemove?.(pin);
+          this.callbacks.onPinRemove?.(pin, attachmentKey);
         });
 
         layer.appendChild(badge);

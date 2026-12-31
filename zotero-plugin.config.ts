@@ -7,11 +7,8 @@ export default defineConfig({
   name: pkg.config.addonName,
   id: pkg.config.addonID,
   namespace: pkg.config.addonRef,
-  updateURL: `https://github.com/co-reader/co-reader/releases/download/release/${
-    pkg.version.includes("-") ? "update-beta.json" : "update.json"
-  }`,
-  xpiDownloadLink:
-    "https://github.com/co-reader/co-reader/releases/download/v{{version}}/{{xpiName}}.xpi",
+  updateURL: `${pkg.homepage}/releases/latest/download/update.json`,
+  xpiDownloadLink: `${pkg.homepage}/releases/download/v{{version}}/co-reader.xpi`,
 
   build: {
     assets: ["addon/**/*.*"],

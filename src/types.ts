@@ -76,7 +76,17 @@ export interface ChatTurn {
   createdAt: number;
 }
 
+export interface GenerationOptions {
+  mode?: "stream" | "json";
+  effort?: "low" | "medium" | "high";
+  limit?: number;
+  limitField?: "max_tokens";
+  temperature?: number;
+  toolLimit?: number;
+}
+
 export interface ChatSession {
+  generation?: GenerationOptions;
   id: string;
   title: string;
   attachmentKey: string;
@@ -125,6 +135,7 @@ export interface OpenAIMessagePart {
 export interface OpenAIChatMessage {
   role: "system" | "user" | "assistant" | "tool";
   content: string | OpenAIMessagePart[] | null;
+  reasoning_content?: string;
   tool_call_id?: string;
   name?: string;
   tool_calls?: Array<{
